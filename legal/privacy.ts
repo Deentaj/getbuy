@@ -18,9 +18,9 @@ export const PRIVACY_POLICY_SECTIONS = [
   {
     title: '3. NIN verification for sellers and riders',
     paragraphs: [
-      'Seller and delivery-partner (rider) accounts must pass NIN verification. With your explicit consent, GetBuy sends the 11-digit NIN you enter to Prembly for verification and compares the name returned by Prembly with the legal name on your GetBuy profile.',
-      'GetBuy does not store the NIN number or the identity record returned by Prembly. GetBuy stores the verification outcome, requested account role, consent time, attempt time, and successful verification time to enforce the seller/rider requirement and secure your account. Prembly receives the NIN and processes it under its own applicable terms and privacy practices.',
-      'The name comparison is automated. If verification fails or the details do not match, you cannot continue into the seller or rider account until verification succeeds. You can check your profile name and contact support@getbuy.com.ng if you believe a result is wrong. You may decline consent, but then you cannot register for or access seller/rider features that require verification.',
+      'NIN verification is optional for seller and delivery-partner (rider) accounts. If you choose to verify, GetBuy asks for your explicit consent before sending the 11-digit NIN you enter to Dojah and comparing the returned name with the legal name on your GetBuy profile.',
+      'GetBuy does not store the NIN number or the identity record returned by Dojah. GetBuy stores the verification outcome, requested account role, consent time, attempt time, and successful verification time. Dojah receives the NIN and processes it under its own applicable terms and privacy practices.',
+      'The name comparison is automated. You can use seller and rider features without NIN verification. If you choose to verify and the details do not match, you can continue using your account and contact support@getbuy.com.ng if you believe a result is wrong. You may decline consent or skip verification.',
     ],
   },
   {
@@ -35,7 +35,7 @@ export const PRIVACY_POLICY_SECTIONS = [
     title: '5. When information is shared',
     paragraphs: [
       'We share only information needed for the service: relevant order and delivery details with the seller and assigned delivery partner; support conversations with the customer-service staff assigned to them and authorized administrators; and information with service providers that help run GetBuy.',
-      'These providers include Supabase for authentication, database, and Edge Function services; Vercel for web hosting; Prembly for NIN verification; Monnify for online payment processing; Hostinger for the support mailbox; and Expo and other push-delivery providers for notifications. Providers process information to deliver their services under their applicable terms. We may also disclose information when required by law or needed to protect users, GetBuy, or the public.',
+      'These providers include Supabase for authentication, database, and Edge Function services; Vercel for web hosting; Dojah for NIN verification; Monnify for online payment processing; Hostinger for the support mailbox; and Expo and other push-delivery providers for notifications. Providers process information to deliver their services under their applicable terms. We may also disclose information when required by law or needed to protect users, GetBuy, or the public.',
       'Service providers may process or store information in countries outside Nigeria. Where applicable, GetBuy uses safeguards required by data-protection law for such transfers.',
     ],
   },
@@ -51,7 +51,7 @@ export const PRIVACY_POLICY_SECTIONS = [
     title: '7. Your choices and rights',
     paragraphs: [
       'You can review and correct account details through the app where those controls are available. Subject to applicable law, you may request access to, correction of, deletion of, or restriction of your personal information, object to certain processing, request a copy of eligible information, or withdraw consent where processing relies on consent. Account deletion is available in Profile for buyer, seller, and rider accounts; contact support@getbuy.com.ng for other privacy requests or for help with a blocked deletion.',
-      'Withdrawing NIN-verification consent does not undo a completed check and means you cannot use seller/rider features that require a verified NIN. To exercise a privacy right or challenge a verification result, contact support@getbuy.com.ng. You may also complain to the Nigeria Data Protection Commission.',
+      'Withdrawing NIN-verification consent does not undo a completed check and stops future verification requests. Seller and rider features remain available without NIN verification. To exercise a privacy right or challenge a verification result, contact support@getbuy.com.ng. You may also complain to the Nigeria Data Protection Commission.',
     ],
   },
   {

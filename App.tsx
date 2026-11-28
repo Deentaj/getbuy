@@ -1437,6 +1437,7 @@ function AppContent() {
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
   const [isSubmittingNin, setIsSubmittingNin] = useState(false);
   const [pendingNinNextScreen, setPendingNinNextScreen] = useState<Screen>('sellerDashboard');
+  const [ninVerificationStatus, setNinVerificationStatus] = useState<'unverified' | 'pending' | 'verified' | 'failed'>('unverified');
   const [isSavingStore, setIsSavingStore] = useState(false);
   const [sellerStoreId, setSellerStoreId] = useState<string | null>(null);
   const [storeVerificationStatus, setStoreVerificationStatus] = useState<'unverified' | 'pending' | 'verified' | 'rejected'>('unverified');
@@ -1445,6 +1446,7 @@ function AppContent() {
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [isUploadingProfilePhoto, setIsUploadingProfilePhoto] = useState(false);
   const [isEditingProfileName, setIsEditingProfileName] = useState(false);
+  const [profileNameBeforeEdit, setProfileNameBeforeEdit] = useState('');
   const [biometricEnabled, setBiometricEnabled] = useState(false);
   const [isBiometricBusy, setIsBiometricBusy] = useState(false);
   const authCallbackInFlight = useRef(false);
@@ -1518,6 +1520,11 @@ function AppContent() {
       setScreen(nextScreen);
       return;
     }
+    const { data: requestedAccountRole, error: activationError } = await supabase.rpc('activate_requested_role');
+    if (activationError) throw activationError;
+    const activeRole = requestedAccountRole === 'seller' || requestedAccountRole === 'delivery'
+      ? requestedAccountRole
+      : 'buyer';
     const { data: verification, error } = await supabase
       .from('nin_verifications')
       .select('status, requested_role')
@@ -1525,32 +1532,23 @@ function AppContent() {
       .maybeSingle();
     if (error) {
       if (error.code === '42P01' && authenticatedRole === 'buyer') {
+        setNinVerificationStatus('unverified');
         setScreen(nextScreen);
         return;
       }
       throw error;
     }
-    const requestedRole = verification?.requested_role === 'seller' || verification?.requested_role === 'delivery'
-      ? verification.requested_role
-      : null;
-    const requiresNin = requestedRole
-      ? verification?.status !== 'verified'
-      : (authenticatedRole === 'seller' || authenticatedRole === 'delivery') && verification?.status !== 'verified';
-    if (requiresNin) {
-      const verificationRole = requestedRole || authenticatedRole as 'seller' | 'delivery';
-      setRole(verificationRole);
-      setPendingNinNextScreen(
-        nextScreen === 'sellerSetup' || nextScreen === 'deliverySetup'
-          ? nextScreen
-          : verificationRole === 'seller' ? 'sellerDashboard' : 'deliveryDashboard',
-      );
-      setNinNumber('');
-      setNinConsent(false);
-      setAuthError('');
-      setScreen('ninVerification');
-      return;
-    }
-    setScreen(nextScreen);
+    const status = verification?.status;
+    setNinVerificationStatus(
+      status === 'verified' || status === 'pending' || status === 'failed' ? status : 'unverified',
+    );
+    setRole(activeRole);
+    const activeNextScreen = activeRole === 'seller'
+      ? nextScreen === 'sellerSetup' ? nextScreen : 'sellerDashboard'
+      : activeRole === 'delivery'
+        ? nextScreen === 'deliverySetup' ? nextScreen : 'deliveryDashboard'
+        : nextScreen;
+    setScreen(activeNextScreen);
   };
 
   const verifyNinIdentity = async (nin: string) => {
@@ -1561,8 +1559,9 @@ function AppContent() {
     const { data, error } = await supabase.functions.invoke<{ verified?: boolean }>('verify-nin', {
       body: { consent: true, nin: normalizedNin },
     });
-    if (error) throw new Error('NIN verification is temporarily unavailable. Please try again.');
+    if (error) throw error;
     if (!data?.verified) throw new Error('Your NIN could not be verified against the name on your account.');
+    setNinVerificationStatus('verified');
   };
 
   const submitNinVerification = async () => {
@@ -1583,7 +1582,7 @@ function AppContent() {
       setNinConsent(false);
       setScreen('ninVerificationSuccess');
     } catch (error: unknown) {
-      setAuthError(getErrorMessage(error, 'NIN verification is temporarily unavailable. Please try again.'));
+      setAuthError(await getFunctionErrorMessage(error, 'NIN verification is temporarily unavailable. Please try again.'));
     } finally {
       setIsSubmittingNin(false);
     }
@@ -2253,20 +2252,6 @@ function AppContent() {
           : confirmedRole === 'delivery'
             ? 'deliverySetup'
             : 'location';
-        if (oauthIntent?.isSignup && (confirmedRole === 'seller' || confirmedRole === 'delivery')) {
-          setPendingNinNextScreen(oauthSignupNextScreen);
-          setScreen('ninVerification');
-          try {
-            await verifyNinIdentity(ninNumber);
-            setNinNumber('');
-            setNinConsent(false);
-            setScreen('ninVerificationSuccess');
-            return;
-          } catch (error: unknown) {
-            setAuthError(getErrorMessage(error, 'NIN verification is temporarily unavailable. Please try again.'));
-            return;
-          }
-        }
         if (checkoutAfterAuth.current && confirmedRole === 'buyer') {
           checkoutAfterAuth.current = false;
           await routeAuthenticatedAccount(authUserId, confirmedRole, 'checkout');
@@ -3535,6 +3520,9 @@ function AppContent() {
     setInventory([]);
     setSellerOrders([]);
     setIsEditingProfile(false);
+    setIsEditingProfileName(false);
+    setNinVerificationStatus('unverified');
+    setProfileNameBeforeEdit('');
     setAuthError('');
     setBiometricEnabled(false);
     if (accountDeleted) setHasRegisteredAccount(false);
@@ -3671,10 +3659,19 @@ function AppContent() {
     try {
       const userData = await getCurrentAuthenticatedUser();
       if (!userData) throw new Error('Sign in before updating your profile.');
-      const { error } = await supabase.from('profiles')
-        .update({ full_name: name.trim() })
-        .eq('id', userData.id);
+      const updatedName = name.trim();
+      const { data: savedProfile, error } = await supabase.from('profiles')
+        .update({ full_name: updatedName })
+        .eq('id', userData.id)
+        .select('full_name')
+        .single();
       if (error) throw error;
+      if (savedProfile.full_name !== updatedName) {
+        throw new Error('The saved profile name did not match the name you entered. Please try again.');
+      }
+      setName(savedProfile.full_name);
+      setProfileNameBeforeEdit(savedProfile.full_name);
+      setIsEditingProfileName(false);
       notify('Profile name updated');
       setIsEditingProfile(false);
     } catch (error: unknown) {
@@ -3682,6 +3679,33 @@ function AppContent() {
     } finally {
       setIsSavingProfile(false);
     }
+  };
+
+  const beginProfileNameEdit = () => {
+    setProfileNameBeforeEdit(name);
+    setAuthError('');
+    setIsEditingProfileName(true);
+  };
+
+  const cancelProfileNameEdit = () => {
+    setName(profileNameBeforeEdit);
+    setIsEditingProfileName(false);
+    setAuthError('');
+  };
+
+  const openNinProfile = () => {
+    beginProfileNameEdit();
+    setNinNumber('');
+    setNinConsent(false);
+    setScreen('profile');
+  };
+
+  const startOptionalNinVerification = () => {
+    setPendingNinNextScreen('profile');
+    setNinNumber('');
+    setNinConsent(false);
+    setAuthError('');
+    setScreen('ninVerification');
   };
 
   const chooseProfilePhoto = async () => {
@@ -4430,14 +4454,6 @@ function AppContent() {
       setAuthError('Enter a valid phone number with at least 10 digits.');
       return;
     }
-    if ((role === 'seller' || role === 'delivery') && !/^\d{11}$/.test(ninNumber.replace(/\D/g, ''))) {
-      setAuthError('Enter your 11-digit NIN to create a seller or rider account.');
-      return;
-    }
-    if ((role === 'seller' || role === 'delivery') && !ninConsent) {
-      setAuthError('Consent is required for seller and rider NIN verification.');
-      return;
-    }
     setIsSubmittingAuth(true);
     try {
       const { data, error } = await supabase.auth.signUp({
@@ -4474,15 +4490,6 @@ function AppContent() {
         await routeAuthenticatedAccount(data.session.user.id, createdRole, 'checkout');
       } else {
         const nextScreen = createdRole === 'seller' ? 'sellerSetup' : createdRole === 'delivery' ? 'deliverySetup' : 'location';
-        if (createdRole === 'seller' || createdRole === 'delivery') {
-          setPendingNinNextScreen(nextScreen);
-          setScreen('ninVerification');
-          await verifyNinIdentity(ninNumber);
-          setNinNumber('');
-          setNinConsent(false);
-          setScreen('ninVerificationSuccess');
-          return;
-        }
         await routeAuthenticatedAccount(data.session.user.id, createdRole, nextScreen);
       }
     } catch (error: unknown) {
@@ -4525,15 +4532,6 @@ function AppContent() {
         await routeAuthenticatedAccount(data.session.user.id, createdRole, 'checkout');
       } else {
         const nextScreen = createdRole === 'seller' ? 'sellerSetup' : createdRole === 'delivery' ? 'deliverySetup' : 'location';
-        if (createdRole === 'seller' || createdRole === 'delivery') {
-          setPendingNinNextScreen(nextScreen);
-          setScreen('ninVerification');
-          await verifyNinIdentity(ninNumber);
-          setNinNumber('');
-          setNinConsent(false);
-          setScreen('ninVerificationSuccess');
-          return;
-        }
         await routeAuthenticatedAccount(data.session.user.id, createdRole, nextScreen);
       }
     } catch (error: unknown) {
@@ -4682,14 +4680,6 @@ function AppContent() {
     }
     if (screen === 'create' && (role === 'buyer' || role === 'seller' || role === 'delivery') && signupPhone.replace(/\D/g, '').length < 10) {
       setAuthError('Enter a valid phone number before continuing with social sign-up.');
-      return;
-    }
-    if (screen === 'create' && (role === 'seller' || role === 'delivery') && !/^\d{11}$/.test(ninNumber.replace(/\D/g, ''))) {
-      setAuthError('Enter your 11-digit NIN before continuing with social sign-up.');
-      return;
-    }
-    if (screen === 'create' && (role === 'seller' || role === 'delivery') && !ninConsent) {
-      setAuthError('Consent is required for seller and rider NIN verification.');
       return;
     }
     setIsSubmittingAuth(true);
@@ -6281,6 +6271,7 @@ function AppContent() {
     setHasAcceptedTerms(false);
     setNinNumber('');
     setNinConsent(false);
+    setNinVerificationStatus('unverified');
     setAuthError('');
     setScreen('create');
   };
@@ -6401,9 +6392,9 @@ function AppContent() {
           </View>
           <Text style={styles.pageTitle}>NIN verification successful</Text>
           <Text style={styles.pageDescription}>
-            The name returned for your NIN matched your GetBuy profile. You can now continue to your {accountType} account.
+            The name returned for your NIN matched your GetBuy profile. Your {accountType} account remains available.
           </Text>
-          <PrimaryButton label="Continue to account" onPress={() => setScreen(pendingNinNextScreen)} />
+          <PrimaryButton label="Return to profile" onPress={() => setScreen(pendingNinNextScreen)} />
         </View>
       </FormShell>
     );
@@ -6693,7 +6684,7 @@ function AppContent() {
         <View style={styles.profileSectionHeader}>
           <Text style={styles.profileSectionTitle}>Personal details</Text>
           {!isEditingProfileName ? (
-            <Pressable onPress={() => { setAuthError(''); setIsEditingProfileName(true); }} style={styles.profileInlineAction}>
+            <Pressable onPress={beginProfileNameEdit} style={styles.profileInlineAction}>
               <Text style={styles.profileInlineActionText}>Edit</Text>
             </Pressable>
           ) : null}
@@ -6703,7 +6694,7 @@ function AppContent() {
             <>
               <Field label="Full name" value={name} onChangeText={setName} placeholder="Your full name" />
               <View style={styles.profileEditActions}>
-                <Pressable onPress={() => { setIsEditingProfileName(false); setAuthError(''); }} style={styles.profileCancelButton}>
+                <Pressable onPress={cancelProfileNameEdit} style={styles.profileCancelButton}>
                   <Text style={styles.profileCancelText}>Cancel</Text>
                 </Pressable>
                 <Pressable disabled={isSavingProfile} onPress={saveProfileName} style={[styles.profileSaveButton, isSavingProfile && styles.disabledButton]}>
@@ -6749,6 +6740,20 @@ function AppContent() {
             </Pressable>
           ) : null}
         </View>
+
+        {role === 'seller' || role === 'delivery' ? (
+          <View style={styles.payoutAccountCard}>
+            <Text style={styles.profileSectionTitle}>NIN verification · optional</Text>
+            <Text style={styles.payoutAccountHint}>
+              {ninVerificationStatus === 'verified'
+                ? 'Your NIN has been verified.'
+                : 'You can use your seller or rider account without NIN verification. You may verify later if you choose.'}
+            </Text>
+            {ninVerificationStatus !== 'verified' ? (
+              <SecondaryButton label="Verify NIN (optional)" onPress={startOptionalNinVerification} />
+            ) : null}
+          </View>
+        ) : null}
 
         {role === 'delivery' ? (
           <View style={styles.payoutAccountCard}>
@@ -8083,36 +8088,7 @@ function AppContent() {
         />
         <Text style={styles.formHint}>We’ll use this number for order and account contact. Email verification is required to activate your account.</Text>
         {role === 'seller' || role === 'delivery' ? (
-          <>
-            <Field
-              label="National Identification Number (NIN)"
-              value={ninNumber}
-              onChangeText={(value) => setNinNumber(value.replace(/\D/g, '').slice(0, 11))}
-              placeholder="Enter your 11-digit NIN"
-              keyboardType="numeric"
-              secureTextEntry
-            />
-            <Text style={styles.formHint}>
-              Required for {role === 'delivery' ? 'rider' : 'seller'} signup. GetBuy sends your NIN to Prembly for verification against your account name and does not store your NIN or the returned identity record.
-            </Text>
-            <Pressable
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: ninConsent }}
-              disabled={isSubmittingAuth}
-              onPress={() => setNinConsent((accepted) => !accepted)}
-              style={styles.termsAgreementRow}
-            >
-              <View style={[styles.rememberLoginCheckbox, ninConsent && styles.rememberLoginCheckboxSelected]}>
-                {ninConsent ? <Ionicons color="#FFF" name="checkmark" size={14} /> : null}
-              </View>
-              <Text style={styles.termsAgreementLabel}>I consent to GetBuy sending my NIN to Prembly for identity verification.</Text>
-            </Pressable>
-            <Text style={styles.formHint}>
-              Read the{' '}
-              <Text accessibilityRole="link" onPress={() => openPrivacyPolicy('create')} style={styles.termsLink}>Privacy Policy</Text>
-              {' '}for details about NIN processing.
-            </Text>
-          </>
+          <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
         ) : null}
         <Field label="Password" value={password} onChangeText={setPassword} placeholder="••••••••••" secureTextEntry={!showPassword} />
         <Pressable onPress={() => setShowPassword(!showPassword)} style={styles.showPassword}>
@@ -8147,7 +8123,7 @@ function AppContent() {
         </Pressable>
         <PrimaryButton
           label={isSubmittingAuth ? 'Creating account...' : role === 'buyer' ? 'Create buyer account' : 'Create account'}
-          disabled={isSubmittingAuth || !hasAcceptedTerms || !firstName.trim() || !surname.trim() || password.length < 8 || !email.trim() || signupPhone.replace(/\D/g, '').length < 10 || ((role === 'seller' || role === 'delivery') && (!/^\d{11}$/.test(ninNumber.replace(/\D/g, '')) || !ninConsent)) || !confirmPassword || password !== confirmPassword}
+          disabled={isSubmittingAuth || !hasAcceptedTerms || !firstName.trim() || !surname.trim() || password.length < 8 || !email.trim() || signupPhone.replace(/\D/g, '').length < 10 || !confirmPassword || password !== confirmPassword}
           onPress={createAccount}
         />
         <View style={styles.authDivider}><View style={styles.authDividerLine} /><Text style={styles.authDividerText}>or sign up with</Text><View style={styles.authDividerLine} /></View>
@@ -8156,10 +8132,10 @@ function AppContent() {
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Continue with ${provider}`}
-              disabled={isSubmittingAuth || !hasAcceptedTerms || (role === 'seller' || role === 'delivery') && (!/^\d{11}$/.test(ninNumber.replace(/\D/g, '')) || !ninConsent)}
+              disabled={isSubmittingAuth || !hasAcceptedTerms}
               key={provider}
               onPress={() => signInWithProvider(provider)}
-              style={[styles.socialButton, (isSubmittingAuth || !hasAcceptedTerms || (role === 'seller' || role === 'delivery') && (!/^\d{11}$/.test(ninNumber.replace(/\D/g, '')) || !ninConsent)) && styles.disabledButton]}
+              style={[styles.socialButton, (isSubmittingAuth || !hasAcceptedTerms) && styles.disabledButton]}
             >
               <Ionicons color="#143A73" name={({ google: 'logo-google', facebook: 'logo-facebook', apple: 'logo-apple' } as const)[provider]} size={18} />
               <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : provider === 'google' ? 'Google' : 'Facebook'}</Text>
@@ -8369,17 +8345,18 @@ function AppContent() {
   if (screen === 'ninVerification') {
     const accountType = role === 'delivery' ? 'rider' : 'seller';
     return (
-      <FormShell title="" description="" onBack={() => void handleSignOut()} hideHeader>
+      <FormShell title="" description="" onBack={() => setScreen('profile')} hideHeader>
         <View style={styles.accountHeaderRow}>
+          <BackButton onPress={() => setScreen('profile')} />
           <View style={styles.accountBrand}><LogoLockup green /></View>
           <Pressable accessibilityRole="button" disabled={isSubmittingNin} onPress={() => void handleSignOut()}>
             <Text style={styles.registeredLinkText}>Sign out</Text>
           </Pressable>
         </View>
         <Text style={styles.accountEyebrow}>{accountType.toUpperCase()} ACCOUNT · IDENTITY CHECK</Text>
-        <Text style={styles.accountTitle}>Verify your NIN</Text>
+        <Text style={styles.accountTitle}>Optional NIN verification</Text>
         <Text style={styles.accountDescription}>
-          Verify your identity before continuing to your {accountType} account. Use the legal name on your GetBuy profile.
+          You can use your {accountType} account without verifying your NIN. If you choose to verify, use the legal name on your GetBuy profile.
         </Text>
         <View style={styles.field}>
           <Text style={styles.fieldLabel}>11-digit NIN</Text>
@@ -8395,7 +8372,7 @@ function AppContent() {
           />
         </View>
         <Text style={styles.formHint}>
-          GetBuy sends your NIN to Prembly for verification against your account name. GetBuy does not store your NIN or the identity record returned by Prembly.
+          If you choose to verify, GetBuy sends your NIN to Dojah and compares the returned name with your profile. GetBuy does not store your NIN or the identity record returned by Dojah.
         </Text>
         <Pressable
           accessibilityRole="checkbox"
@@ -8407,7 +8384,7 @@ function AppContent() {
           <View style={[styles.rememberLoginCheckbox, ninConsent && styles.rememberLoginCheckboxSelected]}>
             {ninConsent ? <Ionicons color="#FFF" name="checkmark" size={14} /> : null}
           </View>
-          <Text style={styles.termsAgreementLabel}>I consent to GetBuy sending my NIN to Prembly for identity verification.</Text>
+          <Text style={styles.termsAgreementLabel}>I consent to GetBuy sending my NIN to Dojah for identity verification.</Text>
         </Pressable>
         <Text style={styles.formHint}>
           Read the{' '}
@@ -8416,9 +8393,14 @@ function AppContent() {
         </Text>
         {authError ? <Text style={styles.authError}>{authError}</Text> : null}
         <PrimaryButton
-          label={isSubmittingNin || isSubmittingAuth ? 'Verifying NIN…' : 'Verify NIN and continue'}
+          label={isSubmittingNin || isSubmittingAuth ? 'Verifying NIN…' : 'Verify NIN'}
           disabled={isSubmittingNin || isSubmittingAuth || ninNumber.replace(/\D/g, '').length !== 11 || !ninConsent}
           onPress={() => void submitNinVerification()}
+        />
+        <SecondaryButton
+          label="Edit profile name"
+          disabled={isSubmittingNin || isSubmittingAuth}
+          onPress={openNinProfile}
         />
       </FormShell>
     );
@@ -8435,7 +8417,7 @@ function AppContent() {
         <Text style={styles.accountTitle}>{role === 'admin' ? 'Welcome back' : 'Back to fresh.'}</Text>
         <Text style={styles.accountDescription}>{role === 'admin' ? 'Sign in with the administrator account provisioned for you.' : 'Sign in to pick up where you left off.'}</Text>
         {role === 'seller' || role === 'delivery'
-          ? <Text style={styles.formHint}>NIN verification is required before you can access your {role === 'delivery' ? 'rider' : 'seller'} account.</Text>
+          ? <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
           : null}
         <Field label="Email address" value={email} onChangeText={setEmail} placeholder="maya@example.com" keyboardType="email-address" />
         <Pressable
@@ -10531,7 +10513,7 @@ function AppContent() {
   );
 }
 
-function Shell({ children, footer, toast }: { children: React.ReactNode; footer?: React.ReactNode; toast?: string }) {
+function Shell({ children, footer, toast, hideNavigation = false }: { children: React.ReactNode; footer?: React.ReactNode; toast?: string; hideNavigation?: boolean }) {
   const entrance = useRef(new Animated.Value(0)).current;
   const { width: windowWidth } = useWindowDimensions();
   const navigation = useSyncExternalStore(subscribeToAppNavigation, getAppNavigationSnapshot, getAppNavigationSnapshot);
@@ -10547,7 +10529,7 @@ function Shell({ children, footer, toast }: { children: React.ReactNode; footer?
     }).start();
   }, [entrance]);
 
-  const tabs = navigation && navigation.role && navigation.role !== 'admin' && !screensWithoutNavigation.includes(navigation.screen)
+  const tabs = !hideNavigation && navigation && navigation.role && navigation.role !== 'admin' && !screensWithoutNavigation.includes(navigation.screen)
     ? getNavigationTabs(navigation)
     : null;
 

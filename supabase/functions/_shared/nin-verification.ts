@@ -18,17 +18,18 @@ function firstString(record: Record<string, unknown>, keys: string[]) {
   return undefined;
 }
 
-export function extractPremblyNinIdentity(response: unknown): NinIdentityNames | null {
-  const data = asRecord(asRecord(response)?.data);
-  if (!data) return null;
+export function extractDojahNinIdentity(response: unknown): NinIdentityNames | null {
+  const result = asRecord(response);
+  const entity = asRecord(result?.entity) || asRecord(asRecord(result?.data)?.entity);
+  if (!entity) return null;
 
-  const firstName = firstString(data, ['firstname', 'first_name', 'firstName']);
-  const lastName = firstString(data, ['surname', 'last_name', 'lastname', 'lastName']);
+  const firstName = firstString(entity, ['first_name', 'firstName']);
+  const lastName = firstString(entity, ['last_name', 'lastName']);
   if (!firstName || !lastName) return null;
 
   return {
     first_name: firstName,
-    middle_name: firstString(data, ['middlename', 'middle_name', 'middleName', 'otherName']),
+    middle_name: firstString(entity, ['middle_name', 'middleName', 'other_names']),
     last_name: lastName,
   };
 }
@@ -42,6 +43,16 @@ function nameTokens(value: string) {
     .trim()
     .split(/\s+/)
     .filter(Boolean);
+}
+
+function removeNameTokens(tokens: string[], namesToRemove: string[]) {
+  const remaining = [...tokens];
+  for (const name of namesToRemove) {
+    const index = remaining.indexOf(name);
+    if (index < 0) return null;
+    remaining.splice(index, 1);
+  }
+  return remaining;
 }
 
 export function isValidNin(value: unknown): value is string {
@@ -59,25 +70,25 @@ export function matchesNinProfileName(profileName: string, entity: NinIdentityNa
   }
 
   const accountTokens = nameTokens(profileName);
-  const identityTokens = nameTokens([
-    entity.first_name,
-    typeof entity.middle_name === 'string' ? entity.middle_name : '',
-    entity.last_name,
-  ].join(' '));
+  const firstAndLastNames = [
+    ...nameTokens(entity.first_name),
+    ...nameTokens(entity.last_name),
+  ];
   if (
     accountTokens.length < 2
-    || identityTokens.length < 2
-    || accountTokens[0] !== identityTokens[0]
-    || accountTokens[accountTokens.length - 1] !== identityTokens[identityTokens.length - 1]
+    || firstAndLastNames.length < 2
   ) {
     return false;
   }
 
-  const accountMiddleNames = accountTokens.slice(1, -1);
-  const identityMiddleNames = identityTokens.slice(1, -1);
-  return accountMiddleNames.every((middleName, index) => {
+  const accountMiddleNames = removeNameTokens(accountTokens, firstAndLastNames);
+  if (!accountMiddleNames) return false;
+  const identityMiddleNames = nameTokens(typeof entity.middle_name === 'string' ? entity.middle_name : '');
+  const comparedMiddleNames = Math.min(accountMiddleNames.length, identityMiddleNames.length);
+  return accountMiddleNames.slice(0, comparedMiddleNames).every((middleName, index) => {
     const identityMiddleName = identityMiddleNames[index];
-    return Boolean(identityMiddleName)
-      && (middleName === identityMiddleName || (middleName.length === 1 && identityMiddleName.startsWith(middleName)));
+    return middleName === identityMiddleName
+      || (middleName.length === 1 && identityMiddleName.startsWith(middleName))
+      || (identityMiddleName.length === 1 && middleName.startsWith(identityMiddleName));
   });
 }

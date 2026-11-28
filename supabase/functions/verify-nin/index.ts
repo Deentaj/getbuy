@@ -1,6 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
-  extractPremblyNinIdentity,
+  extractDojahNinIdentity,
   isValidNin,
   matchesNinProfileName,
 } from '../_shared/nin-verification.ts';
@@ -11,7 +11,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 const MAX_BODY_BYTES = 1024;
-const PREMBLY_NIN_BASIC_URL = 'https://api.prembly.com/api/v1/verification/api/nin_basic/';
+const DOJAH_NIN_LOOKUP_PATH = '/api/v1/kyc/nin';
 
 function respond(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -58,8 +58,15 @@ Deno.serve(async (request) => {
   const supabaseUrl = Deno.env.get('SUPABASE_URL');
   const anonKey = Deno.env.get('SUPABASE_ANON_KEY');
   const serviceRoleKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  const premblyApiKey = Deno.env.get('PREMBLY_API_KEY');
-  if (!supabaseUrl || !anonKey || !serviceRoleKey || !premblyApiKey) {
+  const dojahAppId = Deno.env.get('DOJAH_APP_ID');
+  const dojahSecretKey = Deno.env.get('DOJAH_SECRET_KEY');
+  const dojahEnvironment = Deno.env.get('DOJAH_ENVIRONMENT');
+  const dojahBaseUrl = dojahEnvironment === 'sandbox'
+    ? 'https://sandbox.dojah.io'
+    : dojahEnvironment === 'production'
+      ? 'https://api.dojah.io'
+      : null;
+  if (!supabaseUrl || !anonKey || !serviceRoleKey || !dojahAppId || !dojahSecretKey || !dojahBaseUrl) {
     const errorId = crypto.randomUUID();
     logSafeFailure(errorId, 'verify-nin.config');
     return respond({ error: 'NIN verification is temporarily unavailable.', error_id: errorId }, 503);
@@ -143,34 +150,30 @@ Deno.serve(async (request) => {
   };
 
   try {
-    const response = await fetch(PREMBLY_NIN_BASIC_URL, {
-      method: 'POST',
+    const lookupUrl = new URL(DOJAH_NIN_LOOKUP_PATH, dojahBaseUrl);
+    lookupUrl.searchParams.set('nin', payload.nin);
+    const response = await fetch(lookupUrl, {
+      method: 'GET',
       headers: {
-        'Content-Type': 'application/json',
-        'X-API-Key': premblyApiKey,
+        Authorization: dojahSecretKey,
+        AppId: dojahAppId,
       },
-      body: JSON.stringify({ number: payload.nin }),
       signal: AbortSignal.timeout(10000),
     });
-    if (!response.ok) throw new Error(`Prembly responded with status ${response.status}.`);
-
-    const result = await response.json() as { response_code?: unknown };
-    const responseCode = typeof result.response_code === 'string'
-      ? result.response_code.trim()
-      : typeof result.response_code === 'number'
-        ? String(result.response_code)
-        : '';
-    if (responseCode === '01') {
+    if (response.status === 404) {
       await setVerificationFailed();
-      return respond({ error: 'The NIN could not be verified against your profile details.' }, 422);
+      return respond({ error: 'Dojah could not find a record for this NIN. Check the number and try again.' }, 422);
     }
-    if (responseCode !== '00') throw new Error('Prembly returned a non-success response code.');
+    if (!response.ok) throw new Error(`Dojah responded with status ${response.status}.`);
 
-    const identity = extractPremblyNinIdentity(result);
-    if (!identity) throw new Error('Prembly response is missing the required name fields.');
+    const result: unknown = await response.json();
+    const identity = extractDojahNinIdentity(result);
+    if (!identity) throw new Error('Dojah response is missing the required name fields.');
     if (!matchesNinProfileName(profile.full_name || '', identity)) {
       await setVerificationFailed();
-      return respond({ error: 'The NIN could not be verified against your profile details.' }, 422);
+      return respond({
+        error: 'The NIN record was found, but its name does not match your profile. Check the saved profile name or contact support if it is correct.',
+      }, 422);
     }
 
     const { error: completionError } = await admin.rpc('complete_nin_verification', {
