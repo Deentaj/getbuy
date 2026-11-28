@@ -27,6 +27,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
@@ -41,6 +42,14 @@ const WEB_PUSH_PUBLIC_KEY = typeof Constants.expoConfig?.extra?.webPushVapidPubl
 const SUPABASE_FUNCTION_ORIGIN = process.env.EXPO_PUBLIC_SUPABASE_URL
   ? new URL(process.env.EXPO_PUBLIC_SUPABASE_URL).origin
   : '';
+function getMonnifyReturnUrl() {
+  if (Platform.OS === 'web') return 'browser';
+  const returnUrl = new URL(ExpoLinking.createURL('monnify-return'));
+  if (returnUrl.protocol === 'getbuy:' && returnUrl.hostname === 'monnify-return' && !returnUrl.pathname) {
+    returnUrl.pathname = '/';
+  }
+  return returnUrl.toString();
+}
 if (Platform.OS !== 'web') {
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
@@ -77,6 +86,7 @@ type Order = {
   deliverySlot: string;
   promoCode: string | null;
   promoDiscount: number;
+  deliveryFulfillments: OrderDeliveryFulfillment[];
   createdAt: string;
   items: Product[];
   reviews: StoreReview[];
@@ -155,6 +165,9 @@ type SellerOrder = {
 
 type DeliveryOrder = {
   id: string;
+  orderId: string;
+  fulfillmentId: string | null;
+  primaryRiderId: string | null;
   status: string;
   deliveryAddress: string;
   deliveryDate: string;
@@ -168,7 +181,29 @@ type DeliveryOrder = {
   buyerDirections: string;
   pickupDetails: string;
   itemsSummary: string;
+  marketArea: string;
+  deliveryFee: number;
   updatedAt: string;
+};
+type OrderDeliveryFulfillment = {
+  orderId: string;
+  id: string;
+  marketArea: string;
+  pickupDetails: string;
+  riderId: string | null;
+  riderName: string;
+  recommendedFee: number;
+  offeredFee: number | null;
+  status: string;
+};
+type DeliveryFeeOffer = {
+  fulfillment_id: string;
+  order_id: string;
+  market_area: string;
+  pickup_details: string;
+  delivery_address: string;
+  recommended_fee: number | string;
+  items_summary: string;
 };
 type DeliveryProofDraft = {
   uri: string;
@@ -210,6 +245,8 @@ type RiderLocation = {
 };
 type DeliveryDashboardRow = {
   id: string;
+  order_id?: string;
+  fulfillment_id?: string;
   status: string;
   delivery_address: string;
   total: number | string;
@@ -218,6 +255,15 @@ type DeliveryDashboardRow = {
   buyer_directions: string | null;
   pickup_details: string | null;
   items_summary: string | null;
+  market_area?: string | null;
+  delivery_fee?: number | string | null;
+  fulfillment_status?: string | null;
+  primary_rider_id?: string | null;
+  payment_method?: string | null;
+  payment_status?: string | null;
+  payment_simulated?: boolean | null;
+  delivery_date?: string | null;
+  delivery_slot?: string | null;
   updated_at: string;
 };
 type DeliveryPaymentRow = {
@@ -1009,12 +1055,54 @@ function decodeBase64Url(value: string) {
 async function getFunctionErrorMessage(error: unknown, fallback: string) {
   if (typeof error === 'object' && error !== null && 'context' in error) {
     const context = (error as { context?: unknown }).context;
-    if (context instanceof Response) {
-      const body: unknown = await context.clone().json().catch(() => null);
-      if (isRecord(body) && typeof body.error_id === 'string' && typeof body.error === 'string') {
-        return getErrorMessage(createServerReportedError(body.error_id, body.error), fallback);
+    if (context && typeof context === 'object') {
+      const responseLike = context as {
+        clone?: () => unknown;
+        text?: () => Promise<string>;
+        status?: number;
+      };
+      const cloned = typeof responseLike.clone === 'function' ? responseLike.clone() : context;
+      if (cloned && typeof cloned === 'object' && 'text' in cloned
+        && typeof (cloned as { text?: unknown }).text === 'function') {
+        const text = await (cloned as { text: () => Promise<string> }).text().catch(() => '');
+        if (text.trim()) {
+          try {
+            const body: unknown = JSON.parse(text);
+            if (isRecord(body) && typeof body.error_id === 'string' && typeof body.error === 'string') {
+              return getErrorMessage(createServerReportedError(body.error_id, body.error), fallback);
+            }
+            if (typeof body === 'object' && body !== null) {
+              for (const key of ['error', 'message'] as const) {
+                const detail = (body as Record<string, unknown>)[key];
+                if (typeof detail === 'string' && detail.trim()) return detail;
+              }
+            }
+          } catch {
+            return text.trim();
+          }
+          return text.trim();
+        }
+        if (typeof responseLike.status === 'number') {
+          return `Edge Function request failed (HTTP ${responseLike.status}).`;
+        }
+      }
+      if (isRecord(context)) {
+        for (const key of ['error', 'message', 'body', 'data'] as const) {
+          const detail = context[key];
+          if (typeof detail === 'string' && detail.trim()) return detail;
+          if (detail && typeof detail === 'object') {
+            for (const nestedKey of ['error', 'message'] as const) {
+              const nestedDetail = (detail as Record<string, unknown>)[nestedKey];
+              if (typeof nestedDetail === 'string' && nestedDetail.trim()) return nestedDetail;
+            }
+          }
+        }
       }
     }
+  }
+  if (error instanceof Error && error.message
+    && error.message !== 'Edge Function returned a non-2xx status code') {
+    return error.message;
   }
   return getErrorMessage(error, fallback);
 }
@@ -1134,6 +1222,8 @@ function mapMarketplaceProductRow(product: MarketplaceProductRow): Product {
 }
 
 function AppContent() {
+  const { width: windowWidth } = useWindowDimensions();
+  const productCardWidth = windowWidth < 360 ? '100%' : windowWidth >= 1200 ? '23.5%' : windowWidth >= 760 ? '31.5%' : '48%';
   const isSupabaseConfigured = Boolean(
     process.env.EXPO_PUBLIC_SUPABASE_URL &&
     process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY,
@@ -1200,7 +1290,10 @@ function AppContent() {
   const [storeRatingSummaries, setStoreRatingSummaries] = useState<Record<string, { average: number; count: number }>>({});
   const [storeRatingError, setStoreRatingError] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
+  const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [pendingNotificationOrderId, setPendingNotificationOrderId] = useState<string | null>(null);
+  const [deliveryFeeDrafts, setDeliveryFeeDrafts] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<Product[]>([]);
   const [deliverySlot, setDeliverySlot] = useState<'morning' | 'afternoon' | 'evening'>('morning');
   const [deliveryDate, setDeliveryDate] = useState(() => getLagosDate());
@@ -1234,7 +1327,7 @@ function AppContent() {
   const [isLoadingSupportChat, setIsLoadingSupportChat] = useState(false);
   const [isSendingSupportChat, setIsSendingSupportChat] = useState(false);
   const [supportChatError, setSupportChatError] = useState('');
-  const [isCallingRider, setIsCallingRider] = useState(false);
+  const [isCallingDeliveryContact, setIsCallingDeliveryContact] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'bank_transfer' | 'card'>('bank_transfer');
   const [usePaymentSimulator, setUsePaymentSimulator] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -1297,6 +1390,7 @@ function AppContent() {
   const [riderPlateNumber, setRiderPlateNumber] = useState('');
   const [riderVerificationStatus, setRiderVerificationStatus] = useState<'unverified' | 'pending' | 'verified' | 'rejected'>('unverified');
   const [deliveryOrders, setDeliveryOrders] = useState<DeliveryOrder[]>([]);
+  const [deliveryFeeOffers, setDeliveryFeeOffers] = useState<DeliveryFeeOffer[]>([]);
   const [riderRemittances, setRiderRemittances] = useState<Record<string, RiderRemittance>>({});
   const [collectionAccount, setCollectionAccount] = useState<CollectionAccount | null>(null);
   const [remittanceReferences, setRemittanceReferences] = useState<Record<string, string>>({});
@@ -1744,7 +1838,7 @@ function AppContent() {
       active = false;
       void supabase.removeChannel(channel);
     };
-  }, [currentUserId, isGuestBrowsing, isHydrated, isSupabaseConfigured]);
+  }, [currentUserId, isGuestBrowsing, isHydrated, isSupabaseConfigured, role]);
 
   useEffect(() => {
     if (!isHydrated || !isSupabaseConfigured || role !== 'buyer'
@@ -1852,12 +1946,33 @@ function AppContent() {
 
     const responseSubscription = Platform.OS === 'web'
       ? null
-      : Notifications.addNotificationResponseReceivedListener(() => {
-        setScreen('notifications');
+      : Notifications.addNotificationResponseReceivedListener((response) => {
+        const orderId = response.notification.request.content.data?.order_id;
+        if (typeof orderId === 'string') {
+          if (role === 'delivery') {
+            setScreen('deliveryDashboard');
+          } else {
+            setPendingNotificationOrderId(orderId);
+            setScreen('orders');
+          }
+        } else {
+          setScreen('notifications');
+        }
       });
     if (Platform.OS !== 'web') {
       Notifications.getLastNotificationResponseAsync().then((response) => {
-        if (active && response) setScreen('notifications');
+        if (!active || !response) return;
+        const orderId = response.notification.request.content.data?.order_id;
+        if (typeof orderId === 'string') {
+          if (role === 'delivery') {
+            setScreen('deliveryDashboard');
+          } else {
+            setPendingNotificationOrderId(orderId);
+            setScreen('orders');
+          }
+        } else {
+          setScreen('notifications');
+        }
       }).catch((error: unknown) => {
         console.warn('Unable to read the last notification response.', error);
       });
@@ -1867,7 +1982,7 @@ function AppContent() {
       active = false;
       responseSubscription?.remove();
     };
-  }, [currentUserId, isGuestBrowsing, isHydrated, isSupabaseConfigured]);
+  }, [currentUserId, isGuestBrowsing, isHydrated, isSupabaseConfigured, role]);
 
   const enableBrowserPush = async () => {
     if (Platform.OS !== 'web' || !currentUserId) return;
@@ -1941,11 +2056,29 @@ function AppContent() {
   useEffect(() => {
     if (Platform.OS !== 'web') return;
     const handleNotificationClick = (event: MessageEvent) => {
-      if (event.data?.type === 'open-notifications') setScreen('notifications');
+      if (event.data?.type === 'open-order' && typeof event.data.orderId === 'string') {
+        if (role === 'delivery') {
+          setScreen('deliveryDashboard');
+        } else {
+          setPendingNotificationOrderId(event.data.orderId);
+          setScreen('orders');
+        }
+      } else if (event.data?.type === 'open-notifications') {
+        setScreen('notifications');
+      }
     };
     navigator.serviceWorker?.addEventListener('message', handleNotificationClick);
     return () => navigator.serviceWorker?.removeEventListener('message', handleNotificationClick);
-  }, []);
+  }, [role]);
+
+  useEffect(() => {
+    if (!pendingNotificationOrderId) return;
+    const matchingOrder = orders.find((order) => order.dbId === pendingNotificationOrderId);
+    if (!matchingOrder) return;
+    setSelectedOrder(matchingOrder);
+    setPendingNotificationOrderId(null);
+    setScreen('tracking');
+  }, [orders, pendingNotificationOrderId]);
 
   useEffect(() => {
     if (Platform.OS !== 'web' || !currentUserId) return;
@@ -1997,7 +2130,13 @@ function AppContent() {
   useEffect(() => {
     if (Platform.OS !== 'web' || !isHydrated || !currentUserId) return;
     const url = new URL(window.location.href);
-    if (url.searchParams.get('openNotifications') === '1') {
+    const orderId = url.searchParams.get('openOrder');
+    if (orderId) {
+      setPendingNotificationOrderId(orderId);
+      setScreen('orders');
+      url.searchParams.delete('openOrder');
+      window.history.replaceState(window.history.state, '', url.toString());
+    } else if (url.searchParams.get('openNotifications') === '1') {
       setScreen('notifications');
       url.searchParams.delete('openNotifications');
       window.history.replaceState(window.history.state, '', url.toString());
@@ -2640,6 +2779,21 @@ function AppContent() {
         .select('id, order_id, product_id, quantity, unit_price, variant_id, variant_label, unit_snapshot, custom_quantity, blending_requested, blending_fee')
         .in('order_id', ids);
       if (itemError) throw itemError;
+      const { data: fulfillmentRows, error: fulfillmentError } = await supabase.rpc('get_buyer_delivery_fulfillments', {
+        p_order_ids: ids,
+      });
+      if (fulfillmentError) throw fulfillmentError;
+      const buyerFulfillmentRows = (fulfillmentRows || []) as Array<{
+        order_id: string;
+        id: string;
+        market_area: string;
+        pickup_details: string;
+        rider_id: string | null;
+        rider_name: string;
+        recommended_fee: number | string;
+        offered_fee: number | string | null;
+        status: string;
+      }>;
       const itemIds = (itemRows || []).map((item) => item.id);
       const [
         { data: substitutionRows, error: substitutionsError },
@@ -2704,6 +2858,19 @@ function AppContent() {
         deliverySlot: order.delivery_slot || 'flexible',
         promoCode: order.promo_code || null,
         promoDiscount: Number(order.promo_discount || 0),
+        deliveryFulfillments: buyerFulfillmentRows
+          .filter((fulfillment) => fulfillment.order_id === order.id)
+          .map((fulfillment) => ({
+            orderId: fulfillment.order_id,
+            id: fulfillment.id,
+            marketArea: fulfillment.market_area,
+            pickupDetails: fulfillment.pickup_details,
+            riderId: fulfillment.rider_id,
+            riderName: fulfillment.rider_name || '',
+            recommendedFee: Number(fulfillment.recommended_fee),
+            offeredFee: fulfillment.offered_fee === null ? null : Number(fulfillment.offered_fee),
+            status: fulfillment.status,
+          })),
         createdAt: order.created_at,
         items: (itemRows || []).filter((item) => item.order_id === order.id).map((item) => {
           const product = productsById.get(item.product_id);
@@ -2769,7 +2936,24 @@ function AppContent() {
       if (active) setIsLoadingOrders(false);
     });
     return () => { active = false; };
-  }, [isHydrated, role, screen]);
+  }, [isHydrated, role, screen, ordersRefreshKey]);
+
+  useEffect(() => {
+    if (!isHydrated || !currentUserId || role !== 'buyer' || !isSupabaseConfigured
+      || (screen !== 'orders' && screen !== 'tracking')) return;
+    const channel = supabase.channel(`delivery-fees-${currentUserId}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'order_delivery_fulfillments',
+      }, () => setOrdersRefreshKey((current) => current + 1))
+      .subscribe((status) => {
+        if (status === 'CHANNEL_ERROR') {
+          setOrdersError('Live delivery-fee updates are temporarily unavailable. Reopen orders to refresh.');
+        }
+      });
+    return () => { void supabase.removeChannel(channel); };
+  }, [currentUserId, isHydrated, isSupabaseConfigured, role, screen]);
 
   useEffect(() => {
     if (role !== 'seller' || !isSupabaseConfigured || screen !== 'sellerDashboard') return;
@@ -3054,10 +3238,22 @@ function AppContent() {
       const riderVerification = verificationRows?.[0];
       setRiderVerificationStatus(riderVerification?.status || 'unverified');
       setRiderPlateNumber(riderVerification?.plate_number || '');
-      const { data, error } = await supabase.rpc('get_delivery_dashboard');
-      if (error) throw error;
-      const { data: paymentRows, error: paymentError } = await supabase.rpc('get_delivery_payment_details');
+      const [
+        { data: legacyData, error: legacyError },
+        { data: assignedData, error: assignedError },
+        { data: paymentRows, error: paymentError },
+      ] = await Promise.all([
+        supabase.rpc('get_delivery_dashboard'),
+        supabase.rpc('get_assigned_delivery_fulfillments'),
+        supabase.rpc('get_delivery_payment_details'),
+      ]);
+      if (legacyError) throw legacyError;
+      if (assignedError) throw assignedError;
       if (paymentError) throw paymentError;
+      const feeOfferResult = partner?.is_available && riderVerification?.status === 'verified'
+        ? await supabase.rpc('get_available_delivery_fee_offers')
+        : { data: [], error: null };
+      if (feeOfferResult.error) throw feeOfferResult.error;
       const { data: remittanceData, error: remittanceError } = await supabase.rpc('get_my_cod_remittances');
       if (remittanceError) throw remittanceError;
       const { data: collectionData, error: collectionError } = await supabase.rpc('get_cod_collection_account');
@@ -3065,9 +3261,26 @@ function AppContent() {
       const { data: payoutSummaryData, error: payoutSummaryError } = await supabase.rpc('get_my_rider_payout_summary');
       if (payoutSummaryError) throw payoutSummaryError;
       if (!active) return;
-      const deliveryOrderRows = (data || []) as DeliveryDashboardRow[];
+      const assignedFulfillmentRows = (assignedData || []) as DeliveryDashboardRow[];
+      const assignedOrderIds = new Set(assignedFulfillmentRows.map((order) => order.order_id).filter(Boolean));
+      const legacyRows = ((legacyData || []) as DeliveryDashboardRow[])
+        .filter((order) => !assignedOrderIds.has(order.id))
+        .map((order) => ({ ...order, order_id: order.id }));
+      const deliveryOrderRows = [
+        ...legacyRows,
+        ...assignedFulfillmentRows.map((order) => ({
+          ...order,
+          id: order.fulfillment_id || order.id,
+          order_id: order.order_id || order.id,
+        })),
+      ];
+      const orderIds = [...new Set(deliveryOrderRows.map((order) => order.order_id || order.id))];
+      setDeliveryFeeOffers(((feeOfferResult.data || []) as DeliveryFeeOffer[]).map((offer) => ({
+        ...offer,
+        recommended_fee: Number(offer.recommended_fee),
+      })));
       const { data: slotRows, error: slotsError } = deliveryOrderRows.length
-        ? await supabase.rpc('get_order_delivery_slots', { p_order_ids: deliveryOrderRows.map((order) => order.id) })
+        ? await supabase.rpc('get_order_delivery_slots', { p_order_ids: orderIds })
         : { data: [], error: null };
       if (slotsError) throw slotsError;
       const deliverySlots = new Map<string, string>(
@@ -3075,7 +3288,7 @@ function AppContent() {
           .map((row) => [row.order_id, row.delivery_slot]),
       );
       const { data: deliveryDateRows, error: deliveryDatesError } = deliveryOrderRows.length
-        ? await supabase.from('orders').select('id, delivery_date').in('id', deliveryOrderRows.map((order) => order.id))
+        ? await supabase.from('orders').select('id, delivery_date').in('id', orderIds)
         : { data: [], error: null };
       if (deliveryDatesError) throw deliveryDatesError;
       const deliveryDates = new Map<string, string>(
@@ -3086,19 +3299,24 @@ function AppContent() {
       );
       const jobs: DeliveryOrder[] = deliveryOrderRows.map((order) => ({
         id: order.id,
-        status: order.status,
+        orderId: order.order_id || order.id,
+        fulfillmentId: order.fulfillment_id || null,
+        primaryRiderId: order.primary_rider_id || order.assigned_delivery_id,
+        status: order.fulfillment_status || order.status,
         deliveryAddress: order.delivery_address,
-        deliveryDate: deliveryDates.get(order.id) || getLagosDate(),
-        deliverySlot: deliverySlots.get(order.id) || 'flexible',
+        deliveryDate: order.delivery_date || deliveryDates.get(order.order_id || order.id) || getLagosDate(),
+        deliverySlot: order.delivery_slot || deliverySlots.get(order.order_id || order.id) || 'flexible',
         total: Number(order.total),
-        paymentMethod: paymentByOrderId.get(order.id)?.payment_method || 'unknown',
-        paymentStatus: paymentByOrderId.get(order.id)?.payment_status || 'not_required',
-        paymentSimulated: paymentByOrderId.get(order.id)?.payment_simulated === true,
+        paymentMethod: order.payment_method || paymentByOrderId.get(order.order_id || order.id)?.payment_method || 'unknown',
+        paymentStatus: order.payment_status || paymentByOrderId.get(order.order_id || order.id)?.payment_status || 'not_required',
+        paymentSimulated: order.payment_simulated === true || paymentByOrderId.get(order.order_id || order.id)?.payment_simulated === true,
         assignedToCurrent: order.assigned_delivery_id === userData.id,
         buyerName: order.buyer_name || 'Buyer',
         buyerDirections: order.buyer_directions || '',
         pickupDetails: order.pickup_details || 'Pickup details unavailable',
         itemsSummary: order.items_summary || 'Order items unavailable',
+        marketArea: order.market_area || '',
+        deliveryFee: Number(order.delivery_fee || 0),
         updatedAt: order.updated_at,
       }));
       setDeliveryOrders(jobs);
@@ -3528,7 +3746,9 @@ function AppContent() {
     if (notification.event_type === 'new_chat_message'
       && notification.payload?.chat_type === 'buyer_rider'
       && notification.order_id) {
-      await openOrderChat(notification.order_id);
+      await openOrderChat(notification.order_id, typeof notification.payload?.rider_id === 'string'
+        ? notification.payload.rider_id
+        : undefined);
       return;
     }
     if (typeof notification.payload?.product_id === 'string') {
@@ -3765,7 +3985,7 @@ function AppContent() {
     }
   };
 
-  const openOrderChat = async (orderId: string) => {
+  const openOrderChat = async (orderId: string, riderId?: string) => {
     if (!currentUserId || !isSupabaseConfigured) {
       setAuthError('Sign in to message the other person on this order.');
       return;
@@ -3775,6 +3995,7 @@ function AppContent() {
     try {
       const { data, error } = await supabase.rpc('get_or_create_order_rider_chat', {
         p_order_id: orderId,
+        p_rider_id: riderId || null,
       });
       if (error) throw error;
       if (typeof data !== 'string' || !data) throw new Error('Could not open the order chat.');
@@ -3880,24 +4101,31 @@ function AppContent() {
     }
   };
 
-  const callAssignedRider = async (order: Order) => {
-    if (order.status !== 'out_for_delivery') return;
-    setIsCallingRider(true);
+  const callDeliveryContact = async (orderId: string, status: string, fulfillmentId?: string | null) => {
+    if (status !== 'out_for_delivery') return;
+    setIsCallingDeliveryContact(true);
     setDashboardNotice('');
     try {
-      const { data, error } = await supabase.rpc('get_active_delivery_contact', { p_order_id: order.dbId });
+      const { data, error } = await supabase.rpc('get_active_delivery_contact', {
+        p_order_id: orderId,
+        p_fulfillment_id: fulfillmentId || null,
+      });
       if (error) throw error;
       const phone = Array.isArray(data) ? data[0]?.phone_number : null;
       if (typeof phone !== 'string' || !phone.trim()) {
-        throw new Error('The assigned rider has not enabled phone sharing.');
+        throw new Error(role === 'delivery'
+          ? 'The buyer has no valid phone number on their account.'
+          : 'The assigned rider has not enabled phone sharing.');
       }
       const phoneUrl = `tel:${phone.replace(/\D/g, '')}`;
       if (!await Linking.canOpenURL(phoneUrl)) throw new Error('This device cannot open phone links.');
       await Linking.openURL(phoneUrl);
     } catch (error: unknown) {
-      setDashboardNotice(getErrorMessage(error, 'Unable to call the assigned rider.'));
+      setDashboardNotice(getErrorMessage(error, role === 'delivery'
+        ? 'Unable to call the buyer.'
+        : 'Unable to call the assigned rider.'));
     } finally {
-      setIsCallingRider(false);
+      setIsCallingDeliveryContact(false);
     }
   };
 
@@ -4925,6 +5153,13 @@ function AppContent() {
     }
   };
 
+  const dispatchOrderProgress = async (orderId: string) => {
+    const { error } = await supabase.functions.invoke('notify-order-event', {
+      body: { event_type: 'order_progress', order_id: orderId },
+    });
+    if (error) throw error;
+  };
+
   const advanceSellerOrder = async (order: { dbId: string; status: string }) => {
     const nextStatus: Record<string, string> = {
       pending: 'accepted',
@@ -4943,17 +5178,28 @@ function AppContent() {
       if (error) throw error;
       if (!updatedOrder) throw new Error('This order changed before your update. Refresh the dashboard and try again.');
       setSellerOrders((current) => current.map((item) => item.dbId === order.dbId ? { ...item, status } : item));
+      let progressPushFailed = false;
+      try {
+        await dispatchOrderProgress(order.dbId);
+      } catch (notificationError: unknown) {
+        progressPushFailed = true;
+        console.error('Order status was updated, but progress push notification dispatch failed.', notificationError);
+      }
       if (status === 'ready') {
         try {
           const { error: notificationError } = await supabase.functions.invoke('notify-order-event', {
             body: { event_type: 'order_ready', order_id: order.dbId },
           });
           if (notificationError) throw notificationError;
-          setDashboardNotice('Order marked ready. Available riders have been notified.');
+          setDashboardNotice(progressPushFailed
+            ? 'Order marked ready. Riders were notified, but the buyer progress push could not be sent.'
+            : 'Order marked ready. Available riders have been notified.');
         } catch (notificationError: unknown) {
           console.error('Order is ready, but rider push notification dispatch failed.', notificationError);
           setDashboardNotice('Order marked ready. Riders can see it in the app, but push notification delivery failed.');
         }
+      } else if (progressPushFailed) {
+        setDashboardNotice('Order status updated, but the buyer progress push notification could not be sent.');
       }
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to update this order.'));
@@ -5086,15 +5332,6 @@ function AppContent() {
       setAuthError('Placing an order requires the marketplace connection. Please try again later.');
       return;
     }
-    let monnifyPopup: Window | null = null;
-    if (!usePaymentSimulator && Platform.OS === 'web') {
-      monnifyPopup = window.open('about:blank', '_blank');
-      if (!monnifyPopup) {
-        setAuthError('Allow pop-ups for GetBuy to open the Monnify checkout page, then try again.');
-        return;
-      }
-    }
-
     setIsSubmittingOrder(true);
     let createdOrderId = '';
     const removeCheckedOutLines = () => {
@@ -5121,89 +5358,122 @@ function AppContent() {
         if (error) throw error;
         if (typeof data?.order_id !== 'string') throw new Error('The payment simulator did not return a test order.');
         createdOrderId = data.order_id;
-        removeCheckedOutLines();
-        setSelectedOrder(null);
-        setToast('Test order created. Open it and choose a simulated payment result. No real payment will be made.');
-        setScreen('orders');
-        return;
+      } else {
+        const { data, error } = await supabase.functions.invoke('monnify-payment', {
+          body: {
+            action: 'checkout',
+            delivery_address: location.trim(),
+            cart_items: cartItems,
+            return_url: getMonnifyReturnUrl(),
+            payment_method: paymentMethod,
+            delivery_slot: deliverySlot,
+            promo_code: null,
+            delivery_date: deliveryDate,
+            loyalty_points: 0,
+          },
+        });
+        if (error) throw error;
+        if (typeof data?.order_id !== 'string') throw new Error('Monnify did not return a valid order.');
+        createdOrderId = data.order_id;
       }
-
-      const monnifyReturnUrl = Platform.OS === 'web'
-        ? 'browser'
-        : ExpoLinking.createURL('monnify-return');
-      const { data, error } = await supabase.functions.invoke('monnify-payment', {
-        body: {
-          action: 'checkout',
-          return_url: monnifyReturnUrl,
-          delivery_address: location.trim(),
-          cart_items: cartItems,
-          payment_method: paymentMethod,
-          delivery_slot: deliverySlot,
-          promo_code: null,
-          delivery_date: deliveryDate,
-          loyalty_points: 0,
-        },
-      });
-      if (error) throw error;
-      if (typeof data?.order_id !== 'string' || typeof data?.checkout_url !== 'string') {
-        throw new Error('Monnify did not return a valid checkout session.');
-      }
-      createdOrderId = data.order_id;
       removeCheckedOutLines();
       setSelectedOrder(null);
-
-      if (monnifyPopup) {
-        monnifyPopup.location.href = data.checkout_url;
-        monnifyPopup.focus();
-        setToast('Monnify checkout opened in a new tab. Return to your order and check payment after completing it.');
-        setScreen('orders');
-        return;
-      }
-
-      await WebBrowser.openAuthSessionAsync(data.checkout_url, monnifyReturnUrl);
-      const { data: verification, error: verifyError } = await supabase.functions.invoke('monnify-payment', {
-        body: { action: 'verify', order_id: createdOrderId },
-      });
-      if (verifyError) throw verifyError;
-      if (verification?.paid !== true) {
-        setToast('Payment is still pending. You can check its status from your order details.');
-        setScreen('orders');
-        return;
-      }
-      if (verification.cancelled === true) {
-        setToast('Payment completed after this order was cancelled. A manual refund has been opened; please do not pay again.');
-        setScreen('orders');
-        return;
-      }
-
-      let pushDispatchFailed = false;
-      try {
-        const { error: notificationError } = await supabase.functions.invoke('notify-order-event', {
-          body: { event_type: 'new_order', order_id: createdOrderId },
-        });
-        if (notificationError) throw notificationError;
-      } catch (notificationError: unknown) {
-        pushDispatchFailed = true;
-        console.error('Payment was confirmed, but seller push notification dispatch failed.', notificationError);
-      }
-      setAuthError('');
-      setToast(pushDispatchFailed
-        ? 'Payment confirmed. Seller alerts are available in-app; push delivery is pending setup.'
-        : 'Payment confirmed. Seller has been notified.');
-      setOrderSuccessOrderId(createdOrderId);
-      setOrderSuccessPaid(true);
-      setOrderSuccessMessage(pushDispatchFailed
-        ? 'Your payment is confirmed and remains protected until you confirm delivery. Seller alerts are available in-app; push delivery is pending setup.'
-        : 'Your payment is confirmed. The seller has been notified, and payment remains protected until you confirm delivery.');
-      setScreen('orderSuccess');
+      setToast('Order created. We’ll collect one delivery amount for each pickup location before payment.');
+      setScreen('orders');
     } catch (error: unknown) {
-      if (monnifyPopup && !createdOrderId) monnifyPopup.close();
       if (createdOrderId) {
-        setToast('Your order was created, but payment status could not be confirmed yet. Check your order details before trying again.');
+        setToast('Your order was created. Open it to see rider delivery-fee offers before paying.');
         setScreen('orders');
       } else {
         setAuthError(await getFunctionErrorMessage(error, 'Unable to place your order. Please try again.'));
       }
+    } finally {
+      setIsSubmittingOrder(false);
+    }
+  };
+
+  const approveDeliveryFeesAndPay = async (order: Order) => {
+    setIsSubmittingOrder(true);
+    setAuthError('');
+    setPaymentCheckMessage('');
+    let monnifyPopup: Window | null = null;
+    try {
+      if (!order.paymentSimulated && Platform.OS === 'web') {
+        monnifyPopup = window.open('about:blank', '_blank');
+        if (!monnifyPopup) {
+          throw new Error('Allow pop-ups for GetBuy to open the Monnify checkout page, then try again.');
+        }
+      }
+      const { data: total, error: approvalError } = await supabase.rpc('approve_order_delivery_fees', {
+        p_order_id: order.dbId,
+      });
+      if (approvalError) throw approvalError;
+      if (typeof total !== 'number' && typeof total !== 'string') {
+        throw new Error('GetBuy could not confirm the approved delivery total.');
+      }
+      const approvedOrder = {
+        ...order,
+        total: Number(total),
+        deliveryFulfillments: order.deliveryFulfillments.map((fulfillment) => ({
+          ...fulfillment,
+          status: 'approved',
+        })),
+      };
+      setSelectedOrder(approvedOrder);
+      setOrders((current) => current.map((item) => item.dbId === order.dbId ? approvedOrder : item));
+
+      if (order.paymentSimulated) {
+        const { data, error } = await supabase.functions.invoke('payment-simulator', {
+          body: { action: 'start_payment', order_id: order.dbId },
+        });
+        if (error) throw error;
+        if (data?.prepared !== true) throw new Error('The test payment was not prepared.');
+        setSelectedOrder({ ...approvedOrder, paymentSimulated: true });
+        setOrders((current) => current.map((item) => item.dbId === order.dbId
+          ? { ...approvedOrder, paymentSimulated: true }
+          : item));
+        setPaymentCheckMessage('Delivery amounts approved. Test payment is ready; choose a simulated result below. No money will move.');
+        setScreen('tracking');
+        return;
+      }
+
+      const returnUrl = getMonnifyReturnUrl();
+      const { data, error } = await supabase.functions.invoke('monnify-payment', {
+        body: {
+          action: 'start_payment',
+          order_id: order.dbId,
+          payment_method: paymentMethod,
+          return_url: returnUrl,
+        },
+      });
+      if (error) throw error;
+      if (typeof data?.checkout_url !== 'string') throw new Error('Monnify did not return a valid checkout session.');
+      if (monnifyPopup) {
+        monnifyPopup.location.href = data.checkout_url;
+        monnifyPopup.focus();
+        setToast('Monnify checkout opened. Return to GetBuy to check your payment.');
+        setScreen('orders');
+        return;
+      }
+
+      await WebBrowser.openAuthSessionAsync(data.checkout_url, returnUrl);
+      const { data: verification, error: verifyError } = await supabase.functions.invoke('monnify-payment', {
+        body: { action: 'verify', order_id: order.dbId },
+      });
+      if (verifyError) throw verifyError;
+      if (verification?.paid === true && verification.cancelled !== true) {
+        setToast('Payment confirmed. Sellers can now prepare your order.');
+        setOrders((current) => current.map((item) => item.dbId === order.dbId
+          ? { ...approvedOrder, paymentStatus: 'paid' }
+          : item));
+        setScreen('orders');
+      } else {
+        setToast('Payment is still pending. Check its status from your order details before trying again.');
+        setScreen('orders');
+      }
+    } catch (error: unknown) {
+      if (monnifyPopup) monnifyPopup.close();
+      setAuthError(await getFunctionErrorMessage(error, 'Unable to approve delivery fees and start payment.'));
     } finally {
       setIsSubmittingOrder(false);
     }
@@ -5766,14 +6036,54 @@ function AppContent() {
     }
   };
 
-  const startDeliveryOrder = async (orderId: string) => {
+  const submitDeliveryFeeOffer = async (offer: DeliveryFeeOffer) => {
+    const rawFee = deliveryFeeDrafts[offer.fulfillment_id] || String(offer.recommended_fee);
+    const amount = Number(rawFee.replace(/,/g, '').trim());
+    if (!Number.isFinite(amount) || amount < Number(offer.recommended_fee)) {
+      setDashboardNotice(`Enter at least the recommended ${formatCurrency(Number(offer.recommended_fee))} delivery amount.`);
+      return;
+    }
     try {
-      const { error } = await supabase.from('orders')
-        .update({ status: 'out_for_delivery', updated_at: new Date().toISOString() })
-        .eq('id', orderId);
+      const { error } = await supabase.rpc('submit_delivery_fee_offer', {
+        p_fulfillment_id: offer.fulfillment_id,
+        p_offered_fee: amount,
+      });
       if (error) throw error;
-      setDeliveryOrders((current) => current.map((order) => order.id === orderId ? { ...order, status: 'out_for_delivery' } : order));
+      setDeliveryFeeOffers((current) => current.filter((item) => item.fulfillment_id !== offer.fulfillment_id));
+      setDeliveryFeeDrafts((current) => {
+        const remaining = { ...current };
+        delete remaining[offer.fulfillment_id];
+        return remaining;
+      });
+      notify('Final delivery amount sent to the buyer for approval.');
+    } catch (error: unknown) {
+      setDashboardNotice(getErrorMessage(error, 'Unable to send your delivery amount.'));
+    }
+  };
+
+  const startDeliveryOrder = async (order: DeliveryOrder) => {
+    try {
+      if (order.fulfillmentId) {
+        const { error } = await supabase.rpc('start_delivery_fulfillment', {
+          p_fulfillment_id: order.fulfillmentId,
+        });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.from('orders')
+          .update({ status: 'out_for_delivery', updated_at: new Date().toISOString() })
+          .eq('id', order.orderId);
+        if (error) throw error;
+      }
+      setDeliveryOrders((current) => current.map((item) => item.id === order.id
+        ? { ...item, status: 'out_for_delivery' }
+        : item));
       setDashboardNotice('Order is now marked out for delivery.');
+      try {
+        await dispatchOrderProgress(order.orderId);
+      } catch (notificationError: unknown) {
+        console.error('Delivery started, but order progress push notification dispatch failed.', notificationError);
+        setDashboardNotice('Delivery started, but the buyer progress push notification could not be sent.');
+      }
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to update this delivery.'));
     }
@@ -5817,17 +6127,27 @@ function AppContent() {
     setDashboardNotice('');
     setSubmittingDeliveryProofId(orderId);
     try {
+      const deliveryOrder = deliveryOrders.find((item) => item.id === orderId);
+      if (!deliveryOrder) throw new Error('This delivery is no longer available.');
       const { path: proofPath } = await uploadSecureImage({
         base64: photo.base64,
         mimeType: photo.mimeType,
         purpose: 'delivery-proof',
-        orderId,
+        orderId: deliveryOrder.orderId,
       });
-      const { error } = await supabase.rpc('complete_delivery_with_proof', {
-        p_order_id: orderId,
-        p_delivery_proof_path: proofPath,
-      });
-      if (error) throw error;
+      if (deliveryOrder.fulfillmentId) {
+        const { error } = await supabase.rpc('complete_delivery_fulfillment_with_proof', {
+          p_fulfillment_id: deliveryOrder.fulfillmentId,
+          p_delivery_proof_path: proofPath,
+        });
+        if (error) throw error;
+      } else {
+        const { error } = await supabase.rpc('complete_delivery_with_proof', {
+          p_order_id: deliveryOrder.orderId,
+          p_delivery_proof_path: proofPath,
+        });
+        if (error) throw error;
+      }
       setDeliveryOrders((current) => current.map((order) => order.id === orderId
         ? { ...order, status: 'completed', updatedAt: new Date().toISOString() }
         : order));
@@ -5837,6 +6157,12 @@ function AppContent() {
         return remaining;
       });
       setDashboardNotice('Delivery photo saved and order marked complete. The buyer can now review the photo and confirm receipt.');
+      try {
+        await dispatchOrderProgress(deliveryOrder.orderId);
+      } catch (notificationError: unknown) {
+        console.error('Delivery completion was saved, but order progress push notification dispatch failed.', notificationError);
+        setDashboardNotice('Delivery photo saved. The buyer progress push notification could not be sent.');
+      }
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to complete this delivery.'));
     } finally {
@@ -6987,6 +7313,38 @@ function AppContent() {
 
         {deliveryTab === 'assignments' ? (
           <>
+            {deliveryFeeOffers.length ? (
+              <>
+                <View style={styles.deliverySectionHeader}>
+                  <Text style={styles.deliverySectionTitle}>Delivery fee requests</Text>
+                </View>
+                <Text style={styles.deliveryHint}>Send one final amount for each pickup location. The buyer will approve and pay once for the full order.</Text>
+                {deliveryFeeOffers.map((offer) => (
+                  <View key={offer.fulfillment_id} style={styles.deliveryOrderCard}>
+                    <Text style={styles.deliveryOrderId}>Order #{offer.order_id.slice(0, 8).toUpperCase()} · {offer.market_area}</Text>
+                    <Text style={styles.deliveryInfoBody}>Pickup: {offer.pickup_details || offer.market_area}</Text>
+                    <Text style={styles.deliveryInfoBody}>Deliver to: {offer.delivery_address}</Text>
+                    <Text style={styles.deliveryInfoBody}>{offer.items_summary}</Text>
+                    <Text style={styles.deliveryInfoBody}>Recommended amount: {formatCurrency(Number(offer.recommended_fee))}. You may add a top-up.</Text>
+                    <TextInput
+                      accessibilityLabel={`Final delivery amount for ${offer.market_area}`}
+                      keyboardType="decimal-pad"
+                      onChangeText={(value) => setDeliveryFeeDrafts((current) => ({
+                        ...current,
+                        [offer.fulfillment_id]: value,
+                      }))}
+                      placeholder={String(offer.recommended_fee)}
+                      style={styles.checkoutAddressInput}
+                      value={deliveryFeeDrafts[offer.fulfillment_id] ?? String(offer.recommended_fee)}
+                    />
+                    <PrimaryButton
+                      label="Send final amount"
+                      onPress={() => void submitDeliveryFeeOffer(offer)}
+                    />
+                  </View>
+                ))}
+              </>
+            ) : null}
             <View style={styles.deliverySectionHeader}>
               <Text style={styles.deliverySectionTitle}>Your next pickup</Text>
               <Pressable onPress={updateDeliveryAvailability} style={styles.deliveryAvailability}>
@@ -7005,7 +7363,7 @@ function AppContent() {
               return (
                 <View key={order.id} style={styles.deliveryOrderCard}>
                   <View style={styles.deliveryOrderTop}>
-                    <Text style={styles.deliveryOrderId}>Order #{order.id.slice(0, 8).toUpperCase()}</Text>
+                    <Text style={styles.deliveryOrderId}>Order #{order.orderId.slice(0, 8).toUpperCase()}</Text>
                     <View style={styles.deliveryStatusPill}><Text style={styles.deliveryStatusPillText}>{statusLabel}</Text></View>
                   </View>
                   <Text style={styles.deliveryAssignmentMeta}>
@@ -7026,7 +7384,7 @@ function AppContent() {
                     <View style={styles.deliveryInfoIcon}><Ionicons color="#143A73" name="storefront-outline" size={21} /></View>
                     <View style={styles.deliveryInfoCopy}>
                       <Text style={styles.deliveryInfoEyebrow}>PICKUP · SELLER</Text>
-                      <Text style={styles.deliveryInfoTitle}>{order.pickupDetails.split(' · ')[0]}</Text>
+                      <Text style={styles.deliveryInfoTitle}>{order.marketArea || order.pickupDetails.split(' · ')[0]}</Text>
                       <Text style={styles.deliveryInfoBody}>{order.pickupDetails.split(' · ').slice(1).join(' · ') || 'Seller pickup details'}</Text>
                     </View>
                   </View>
@@ -7054,8 +7412,15 @@ function AppContent() {
                   </View>
 
                   {order.assignedToCurrent
-                    ? <SecondaryButton label="Chat with buyer" onPress={() => void openOrderChat(order.id)} />
+                    ? <SecondaryButton label={`Chat with buyer · ${order.marketArea || 'order'}`} onPress={() => void openOrderChat(order.orderId, currentUserId || undefined)} />
                     : null}
+                  {order.assignedToCurrent && order.status === 'out_for_delivery' ? (
+                    <SecondaryButton
+                      label={isCallingDeliveryContact ? 'Opening phone…' : 'Call buyer'}
+                      disabled={isCallingDeliveryContact}
+                      onPress={() => void callDeliveryContact(order.orderId, order.status, order.fulfillmentId)}
+                    />
+                  ) : null}
                   {!order.assignedToCurrent && isReady ? (
                     <Pressable
                       disabled={deliveryStatus !== 'Available'}
@@ -7065,7 +7430,7 @@ function AppContent() {
                       <Text style={styles.deliveryPrimaryButtonText}>Accept this assignment</Text>
                     </Pressable>
                   ) : isReady ? (
-                    <Pressable onPress={() => startDeliveryOrder(order.id)} style={styles.deliveryPrimaryButton}>
+                    <Pressable                     onPress={() => startDeliveryOrder(order)} style={styles.deliveryPrimaryButton}>
                       <View style={styles.deliveryPrimaryButtonContent}><Ionicons color="#FFF" name="cube-outline" size={18} /><Text style={styles.deliveryPrimaryButtonText}>Mark collected · start delivery</Text></View>
                     </Pressable>
                   ) : (
@@ -8806,7 +9171,7 @@ function AppContent() {
         ) : null}
         <View style={styles.productGrid}>
           {marketProducts.map((product) => (
-            <View key={product.id} style={styles.marketProductCard}>
+            <View key={product.id} style={[styles.marketProductCard, { width: productCardWidth }]}>
               <Pressable
                 accessibilityLabel={`View details for ${product.name}`}
                 accessibilityRole="button"
@@ -9302,7 +9667,10 @@ function AppContent() {
 
   if (screen === 'checkout') {
     const checkoutSubtotal = getCartSubtotal(selectedCartLines);
-    const deliveryFee = getDeliveryFee(location);
+    const checkoutFulfillmentCount = new Set(selectedCartLines.map((line) =>
+      normalizeMarketArea(line.product.storeArea || '') || 'unspecified-market',
+    )).size;
+    const deliveryFee = getDeliveryFee(location) * Math.max(1, checkoutFulfillmentCount);
     const bookingFee = 100;
     const roadDevelopmentLevy = 100;
     const checkoutTotal = checkoutSubtotal + deliveryFee + bookingFee + roadDevelopmentLevy;
@@ -9329,9 +9697,9 @@ function AppContent() {
         footer={!isGuestBrowsing ? (
           <View style={styles.shoppingStickyFooter}>
             <View style={styles.shoppingFooterTotal}>
-              <Text style={styles.shoppingFooterLabel}>ORDER TOTAL</Text>
+              <Text style={styles.shoppingFooterLabel}>CURRENT ESTIMATE</Text>
               <Text style={styles.shoppingFooterAmount}>{formatCurrency(checkoutTotal)}</Text>
-              <Text style={styles.shoppingFooterHint}>Secure online payment</Text>
+              <Text style={styles.shoppingFooterHint}>Final amount follows rider offers</Text>
             </View>
             <Pressable
               accessibilityRole="button"
@@ -9470,15 +9838,17 @@ function AppContent() {
               </Pressable>
             ) : null}
             <View style={[styles.checkoutCostCard, styles.checkoutCostCardBlue]}>
-              <Text style={styles.checkoutCostTitle}>Order summary</Text>
+              <Text style={styles.checkoutCostTitle}>Order estimate</Text>
               <View style={styles.checkoutCostRow}>
                 <Text style={styles.checkoutCostLabel}>Items subtotal</Text>
                 <Text style={styles.checkoutCostValue}>{formatCurrency(checkoutSubtotal)}</Text>
               </View>
               <View style={styles.checkoutCostRow}>
                 <View style={styles.checkoutFeeCopy}>
-                  <Text style={styles.checkoutCostLabel}>Delivery fee</Text>
-                  <Text style={styles.checkoutFeeHint}>{isKubwaDeliveryAddress(location) ? 'Kubwa rate' : 'Other locations'}</Text>
+                  <Text style={styles.checkoutCostLabel}>Recommended delivery amounts</Text>
+                  <Text style={styles.checkoutFeeHint}>
+                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · final rider amounts may include a top-up
+                  </Text>
                 </View>
                 <Text style={styles.checkoutCostValue}>{formatCurrency(deliveryFee)}</Text>
               </View>
@@ -9491,10 +9861,10 @@ function AppContent() {
                 <Text style={styles.checkoutCostValue}>{formatCurrency(roadDevelopmentLevy)}</Text>
               </View>
               <View style={[styles.checkoutCostRow, styles.checkoutGrandTotal]}>
-                <Text style={styles.checkoutGrandTotalLabel}>Total</Text>
+                <Text style={styles.checkoutGrandTotalLabel}>Current estimate</Text>
                 <Text style={styles.checkoutGrandTotalValue}>{formatCurrency(checkoutTotal)}</Text>
               </View>
-              <Text style={styles.checkoutFeeHint}>The buyer pays any processing fee shown by Monnify. It is separate from the order total above.</Text>
+              <Text style={styles.checkoutFeeHint}>We’ll collect each rider’s final amount first. You approve the combined total and pay once; sellers are notified only after payment succeeds.</Text>
             </View>
             {usePaymentSimulator ? (
               <View style={styles.paymentSetupNotice}>
@@ -9712,9 +10082,55 @@ function AppContent() {
                   </View>
                   <Text style={styles.statusText}>{order.status.replace('_', ' ')}</Text>
                 </Pressable>
-                {role === 'buyer' && order.assignedDeliveryId
-                  ? <SecondaryButton label="Chat with rider" onPress={() => void openOrderChat(order.dbId)} />
-                  : null}
+                {role === 'buyer' && order.deliveryFulfillments.length ? (
+                  <View style={styles.featureCard}>
+                    <Text style={styles.productName}>Pickup locations and rider amounts</Text>
+                    {order.deliveryFulfillments.map((fulfillment) => (
+                      <View key={fulfillment.id} style={styles.deliveryFeeSummaryRow}>
+                        <View style={styles.productCopy}>
+                          <Text style={styles.productName}>{fulfillment.marketArea}</Text>
+                          <Text style={styles.productStore}>
+                            {fulfillment.status === 'awaiting_rider'
+                              ? `Waiting for a rider · recommended ${formatCurrency(fulfillment.recommendedFee)}`
+                              : fulfillment.status === 'offered'
+                                ? 'Final amount offered by rider'
+                                : fulfillment.status.replace(/_/g, ' ')}
+                          </Text>
+                        </View>
+                        <Text style={styles.productPrice}>
+                          {fulfillment.offeredFee === null
+                            ? '—'
+                            : formatCurrency(fulfillment.offeredFee)}
+                        </Text>
+                      </View>
+                    ))}
+                    {order.paymentStatus === 'pending'
+                      && order.status === 'pending'
+                      && order.deliveryFulfillments.every((fulfillment) =>
+                        fulfillment.status === 'offered' || fulfillment.status === 'approved') ? (
+                        <PrimaryButton
+                          label={isSubmittingOrder
+                            ? 'Starting secure payment…'
+                            : order.paymentSimulated
+                              ? 'Approve amounts · continue test payment'
+                              : 'Approve amounts · pay once'}
+                          disabled={isSubmittingOrder}
+                          onPress={() => void approveDeliveryFeesAndPay(order)}
+                        />
+                      ) : null}
+                  </View>
+                ) : null}
+                {role === 'buyer' && order.deliveryFulfillments.some((fulfillment) => fulfillment.riderId) ? (
+                  order.deliveryFulfillments.filter((fulfillment) => fulfillment.riderId).map((fulfillment) => (
+                    <SecondaryButton
+                      key={`chat-${fulfillment.id}`}
+                      label={`Chat with rider · ${fulfillment.marketArea}`}
+                      onPress={() => void openOrderChat(order.dbId, fulfillment.riderId || undefined)}
+                    />
+                  ))
+                ) : role === 'buyer' && order.assignedDeliveryId ? (
+                  <SecondaryButton label="Chat with rider" onPress={() => void openOrderChat(order.dbId)} />
+                ) : null}
                 {role === 'buyer' ? <SecondaryButton label="Reorder these items" onPress={() => void reorderOrder(order)} /> : null}
               </View>
             ))}
@@ -9734,11 +10150,42 @@ function AppContent() {
         <View style={styles.featureCard}>
           <Text style={styles.productName}>Delivery · {selectedOrder.deliveryDate} · {getDeliveryWindowLabel(selectedOrder.deliverySlot)}</Text>
           {selectedOrder.promoCode ? <Text style={styles.productStore}>Promo {selectedOrder.promoCode} · {formatCurrency(selectedOrder.promoDiscount)} off</Text> : null}
-          {role === 'buyer' && selectedOrder.assignedDeliveryId
-            ? <SecondaryButton label="Chat with rider" onPress={() => void openOrderChat(selectedOrder.dbId)} />
-            : null}
-          {role === 'buyer' && selectedOrder.status === 'out_for_delivery' ? (
-            <SecondaryButton label={isCallingRider ? 'Opening phone…' : 'Call assigned rider'} disabled={isCallingRider} onPress={() => void callAssignedRider(selectedOrder)} />
+          {selectedOrder.deliveryFulfillments.map((fulfillment) => (
+            <View key={`tracking-fulfillment-${fulfillment.id}`} style={styles.deliveryFeeSummaryRow}>
+              <View style={styles.productCopy}>
+                <Text style={styles.productName}>{fulfillment.marketArea}</Text>
+                <Text style={styles.productStore}>
+                  {fulfillment.riderName ? `Rider · ${fulfillment.riderName} · ` : ''}
+                  {fulfillment.status.replace(/_/g, ' ')}
+                </Text>
+              </View>
+              <Text style={styles.productPrice}>
+                {formatCurrency(fulfillment.offeredFee ?? fulfillment.recommendedFee)}
+              </Text>
+            </View>
+          ))}
+          {role === 'buyer' && selectedOrder.deliveryFulfillments.some((fulfillment) => fulfillment.riderId) ? (
+            selectedOrder.deliveryFulfillments.filter((fulfillment) => fulfillment.riderId).map((fulfillment) => (
+              <SecondaryButton
+                key={`tracking-chat-${fulfillment.id}`}
+                label={`Chat with rider · ${fulfillment.marketArea}`}
+                onPress={() => void openOrderChat(selectedOrder.dbId, fulfillment.riderId || undefined)}
+              />
+            ))
+          ) : role === 'buyer' && selectedOrder.assignedDeliveryId ? (
+            <SecondaryButton label="Chat with rider" onPress={() => void openOrderChat(selectedOrder.dbId)} />
+          ) : null}
+          {role === 'buyer' && selectedOrder.status === 'out_for_delivery' && selectedOrder.deliveryFulfillments.some((fulfillment) => fulfillment.status === 'out_for_delivery') ? (
+            selectedOrder.deliveryFulfillments.filter((fulfillment) => fulfillment.status === 'out_for_delivery').map((fulfillment) => (
+              <SecondaryButton
+                key={`tracking-call-${fulfillment.id}`}
+                label={isCallingDeliveryContact ? 'Opening phone…' : `Call rider · ${fulfillment.marketArea}`}
+                disabled={isCallingDeliveryContact}
+                onPress={() => void callDeliveryContact(selectedOrder.dbId, selectedOrder.status, fulfillment.id)}
+              />
+            ))
+          ) : role === 'buyer' && selectedOrder.status === 'out_for_delivery' ? (
+            <SecondaryButton label={isCallingDeliveryContact ? 'Opening phone…' : 'Call assigned rider'} disabled={isCallingDeliveryContact} onPress={() => void callDeliveryContact(selectedOrder.dbId, selectedOrder.status)} />
           ) : null}
         </View>
         <View style={styles.trackingCard}>
@@ -9798,7 +10245,9 @@ function AppContent() {
         ) : selectedOrder.status === 'completed' ? (
           <Text style={styles.deliveryEmptyText}>No delivery photo was attached to this order.</Text>
         ) : null}
-        {selectedOrder.paymentSimulated && selectedOrder.paymentStatus === 'pending' ? (
+        {selectedOrder.paymentSimulated && selectedOrder.paymentStatus === 'pending'
+          && selectedOrder.deliveryFulfillments.length > 0
+          && selectedOrder.deliveryFulfillments.every((fulfillment) => fulfillment.status === 'approved') ? (
           <View>
             <Text style={styles.deliveryEmptyText}>Test mode only—these buttons do not move money or contact Monnify.</Text>
             <PrimaryButton label={isCheckingPayment ? 'Recording test result…' : 'Simulate successful payment'} disabled={isCheckingPayment} onPress={() => void recordPaymentSimulation(selectedOrder, 'success')} />
@@ -10084,6 +10533,7 @@ function AppContent() {
 
 function Shell({ children, footer, toast }: { children: React.ReactNode; footer?: React.ReactNode; toast?: string }) {
   const entrance = useRef(new Animated.Value(0)).current;
+  const { width: windowWidth } = useWindowDimensions();
   const navigation = useSyncExternalStore(subscribeToAppNavigation, getAppNavigationSnapshot, getAppNavigationSnapshot);
   const isShoppingFlow = navigation?.screen === 'cart'
     || navigation?.screen === 'checkout'
@@ -10123,7 +10573,12 @@ function Shell({ children, footer, toast }: { children: React.ReactNode; footer?
           ]}
         >
           <ScrollView
-            contentContainerStyle={[styles.container, isShoppingFlow && styles.shoppingContainer]}
+            contentContainerStyle={[
+              styles.container,
+              isShoppingFlow && styles.shoppingContainer,
+              Platform.OS === 'web' && styles.webContainer,
+              Platform.OS === 'web' && windowWidth < 420 && styles.webContainerCompact,
+            ]}
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           >
@@ -10304,6 +10759,8 @@ const styles = StyleSheet.create({
   keyboardAvoidingView: { flex: 1 },
   screenTransition: { flex: 1 },
   container: { backgroundColor: '#EAF3FF', flexGrow: 1, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 28 },
+  webContainer: { alignSelf: 'center', maxWidth: 1180, width: '100%' },
+  webContainerCompact: { paddingHorizontal: 16 },
   splash: { backgroundColor: '#143A73', flex: 1 },
   splashContent: { alignItems: 'center', flex: 1, justifyContent: 'center' },
   splashTagline: { color: '#C9E5FF', fontSize: 16, marginTop: 16 },
@@ -11209,6 +11666,7 @@ const styles = StyleSheet.create({
   deliveryAvailabilityDotOn: { backgroundColor: '#2D8A59' },
   deliveryAvailabilityText: { color: '#536A86', fontSize: 12, fontWeight: '700' },
   deliveryOrderCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 22, borderWidth: 1, marginTop: 2, padding: 18 },
+  deliveryFeeSummaryRow: { alignItems: 'center', borderBottomColor: '#E8EFF7', borderBottomWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 10 },
   deliveryOrderTop: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
   deliveryOrderId: { color: '#1B2B40', fontSize: 18, fontWeight: '800' },
   deliveryStatusPill: { backgroundColor: '#D9EAFD', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 8 },

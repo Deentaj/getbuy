@@ -40,7 +40,8 @@ Deno.serve(async (request) => {
         return new Response('Invalid app return URL.', { status: 400 });
       }
       const isNativeReturnUrl = returnUrl.protocol === 'getbuy:'
-        && ((returnUrl.hostname === 'monnify-return' && returnUrl.pathname === '/')
+        && ((returnUrl.hostname === 'monnify-return'
+          && (returnUrl.pathname === '' || returnUrl.pathname === '/'))
           || (!returnUrl.hostname && returnUrl.pathname === '/monnify-return'));
       const isExpoGoReturnUrl = ['exp:', 'exps:'].includes(returnUrl.protocol)
         && Boolean(returnUrl.hostname)

@@ -2,7 +2,7 @@
 
 The app's Monnify checkout is sandbox-only. It does not accept live credentials or switch to live mode. Keep the API key, secret key, and contract code in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
 
-1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`.
+1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql` and `20261119120000_monnify_store_split_payments.sql`.
 2. Set these secrets for the linked Supabase project using values from the Monnify sandbox:
 
    ```text
@@ -12,9 +12,10 @@ The app's Monnify checkout is sandbox-only. It does not accept live credentials 
    ```
 
    Use the Supabase Dashboard's Edge Function secrets settings or `supabase secrets set` in a private terminal. Do not send the values in chat.
-3. Deploy `monnify-payment` and `monnify-webhook`.
+3. Create a Monnify sandbox subaccount for each seller store that can receive split payments. In the GetBuy admin panel, open **All stores**, paste each Monnify subaccount code into that store's **Monnify subaccount** field, and save it. GetBuy does not create the Monnify subaccounts; checkout cannot start for an order if any store in it has no configured code.
+4. Deploy `monnify-payment` and `monnify-webhook`.
    The checkout callback adapts to Expo Go's current development URL and to the `getbuy` scheme in installed builds. Redeploy both functions whenever these callback handlers change.
-4. Configure the Monnify sandbox webhook URL as:
+5. Configure the Monnify sandbox webhook URL as:
 
    ```text
    https://<project-ref>.supabase.co/functions/v1/monnify-webhook

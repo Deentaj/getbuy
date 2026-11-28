@@ -84,13 +84,13 @@ async function prepareStoreSplits(admin: ReturnType<typeof createAdminClient>, o
     throw new Error('Seller split amounts do not match the order total.');
   }
 
-  const { error: saveError } = await admin.from('monnify_order_splits').insert(validSplits.map((split) => ({
+  const { error: saveError } = await admin.from('monnify_order_splits').upsert(validSplits.map((split) => ({
     order_id: orderId,
     store_id: split.storeId,
     beneficiary_id: split.beneficiaryId,
     sub_account_code: split.subAccountCode,
     amount: split.amount,
-  })));
+  })), { onConflict: 'order_id,store_id' });
   if (saveError) throw saveError;
 
   return validSplits.map((split) => ({
@@ -160,7 +160,8 @@ Deno.serve(async (request) => {
           return respond({ error: 'The app return URL is invalid.' }, 400);
         }
         isNativeReturnUrl = parsedReturnUrl.protocol === 'getbuy:'
-          && ((parsedReturnUrl.hostname === 'monnify-return' && parsedReturnUrl.pathname === '/')
+          && ((parsedReturnUrl.hostname === 'monnify-return'
+            && (parsedReturnUrl.pathname === '' || parsedReturnUrl.pathname === '/'))
             || (!parsedReturnUrl.hostname && parsedReturnUrl.pathname === '/monnify-return'));
         isExpoGoReturnUrl = ['exp:', 'exps:'].includes(parsedReturnUrl.protocol)
           && Boolean(parsedReturnUrl.hostname)
@@ -191,12 +192,51 @@ Deno.serve(async (request) => {
       });
       if (orderError) throw orderError;
       if (typeof orderId !== 'string' || !orderId) throw new Error('GetBuy could not create the order.');
+      return respond({ order_id: orderId, awaiting_delivery_fees: true });
+    }
+
+    if (payload.action === 'start_payment') {
+      if (!payload.order_id) return respond({ error: 'An order ID is required.' }, 400);
+      const { data: fulfillmentRows, error: fulfillmentError } = await admin.from('order_delivery_fulfillments')
+        .select('id, status')
+        .eq('order_id', payload.order_id);
+      if (fulfillmentError) throw fulfillmentError;
+      if (!fulfillmentRows?.length || fulfillmentRows.some((row) => row.status !== 'approved')) {
+        return respond({ error: 'Approve each rider’s delivery amount before starting payment.' }, 409);
+      }
+
+      const order = await getMonnifyOrder(admin, payload.order_id);
+      if (!order || order.buyer_id !== userData.user.id || !order.payment_reference
+        || order.status !== 'pending' || order.payment_status !== 'pending') {
+        return respond({ error: 'This order is not ready for payment.' }, 409);
+      }
+      if (payload.payment_method !== 'bank_transfer' && payload.payment_method !== 'card') {
+        return respond({ error: 'Choose a supported Monnify payment method.' }, 400);
+      }
+      const returnUrl = payload.return_url || 'getbuy://monnify-return';
+      const isBrowserReturnUrl = returnUrl === 'browser';
+      let isNativeReturnUrl = false;
+      let isExpoGoReturnUrl = false;
+      if (!isBrowserReturnUrl) {
+        let parsedReturnUrl: URL;
+        try {
+          parsedReturnUrl = new URL(returnUrl);
+        } catch {
+          return respond({ error: 'The app return URL is invalid.' }, 400);
+        }
+        isNativeReturnUrl = parsedReturnUrl.protocol === 'getbuy:'
+          && ((parsedReturnUrl.hostname === 'monnify-return'
+            && (parsedReturnUrl.pathname === '' || parsedReturnUrl.pathname === '/'))
+            || (!parsedReturnUrl.hostname && parsedReturnUrl.pathname === '/monnify-return'));
+        isExpoGoReturnUrl = ['exp:', 'exps:'].includes(parsedReturnUrl.protocol)
+          && Boolean(parsedReturnUrl.hostname)
+          && parsedReturnUrl.pathname === '/--/monnify-return';
+        if ((!isNativeReturnUrl && !isExpoGoReturnUrl) || parsedReturnUrl.search || parsedReturnUrl.hash) {
+          return respond({ error: 'The app return URL is not supported.' }, 400);
+        }
+      }
 
       try {
-        const order = await getMonnifyOrder(admin, orderId);
-        if (!order || order.buyer_id !== userData.user.id || !order.payment_reference) {
-          throw new Error('Could not confirm the new order details.');
-        }
         const incomeSplitConfig = await prepareStoreSplits(admin, order.id, Number(order.total));
         const { data: profile, error: profileError } = await admin.from('profiles')
           .select('full_name').eq('id', userData.user.id).maybeSingle();
@@ -224,11 +264,11 @@ Deno.serve(async (request) => {
         const transaction = await response.json();
         const checkoutUrl = transaction?.responseBody?.checkoutUrl;
         if (!response.ok || transaction.requestSuccessful !== true || typeof checkoutUrl !== 'string') {
-          throw new Error('Monnify could not start checkout. The unpaid order will be cancelled.');
+          throw new Error('Monnify could not start checkout.');
         }
         return respond({ order_id: order.id, payment_reference: order.payment_reference, checkout_url: checkoutUrl });
       } catch (error) {
-        const { error: cancelError } = await admin.rpc('admin_cancel_unpaid_monnify_order', { p_order_id: orderId });
+        const { error: cancelError } = await admin.rpc('admin_cancel_unpaid_monnify_order', { p_order_id: order.id });
         if (cancelError) console.error('Unable to release stock for failed Monnify checkout.', cancelError);
         throw error;
       }

@@ -96,7 +96,6 @@ Deno.serve(async (request) => {
       });
       if (orderError) throw orderError;
       if (typeof orderId !== 'string' || !orderId) throw new Error('GetBuy could not create the test order.');
-
       const { error: prepareError } = await admin.rpc('admin_prepare_payment_simulation', {
         p_order_id: orderId,
         p_buyer_id: userData.user.id,
@@ -106,12 +105,40 @@ Deno.serve(async (request) => {
         if (cancelError) console.error('Unable to release stock for failed payment simulation setup.', cancelError);
         throw prepareError;
       }
-      return respond({ order_id: orderId });
+      return respond({ order_id: orderId, awaiting_delivery_fees: true });
+    }
+
+    if (payload.action === 'start_payment') {
+      if (!payload.order_id) return respond({ error: 'An order ID is required.' }, 400);
+      const { data: fulfillmentRows, error: fulfillmentError } = await admin.from('order_delivery_fulfillments')
+        .select('id, status')
+        .eq('order_id', payload.order_id);
+      if (fulfillmentError) throw fulfillmentError;
+      if (!fulfillmentRows?.length || fulfillmentRows.some((row) => row.status !== 'approved')) {
+        return respond({ error: 'Approve each rider’s delivery amount before starting test payment.' }, 409);
+      }
+      const { data: order, error: orderError } = await admin.from('orders')
+        .select('id, buyer_id, status, payment_status, payment_simulated')
+        .eq('id', payload.order_id)
+        .maybeSingle();
+      if (orderError) throw orderError;
+      if (!order || order.buyer_id !== userData.user.id || order.status !== 'pending'
+        || order.payment_status !== 'pending' || order.payment_simulated !== true) {
+        return respond({ error: 'This test order is not ready for payment.' }, 409);
+      }
+      return respond({ order_id: order.id, prepared: true });
     }
 
     if (payload.action === 'result') {
       if (!payload.order_id || (payload.result !== 'success' && payload.result !== 'failure')) {
         return respond({ error: 'A test order and payment result are required.' }, 400);
+      }
+      const { data: fulfillmentRows, error: fulfillmentError } = await admin.from('order_delivery_fulfillments')
+        .select('id, status')
+        .eq('order_id', payload.order_id);
+      if (fulfillmentError) throw fulfillmentError;
+      if (!fulfillmentRows?.length || fulfillmentRows.some((row) => row.status !== 'approved')) {
+        return respond({ error: 'Approve every rider’s delivery amount before simulating payment.' }, 409);
       }
       const { data: order, error: orderError } = await admin.from('orders')
         .select('id, buyer_id, payment_simulated')

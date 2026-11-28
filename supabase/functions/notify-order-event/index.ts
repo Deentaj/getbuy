@@ -7,7 +7,7 @@ const corsHeaders = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-type OrderEvent = 'new_order' | 'order_ready' | 'dispatch_pending';
+type OrderEvent = 'new_order' | 'order_ready' | 'order_progress' | 'dispatch_pending';
 type NotificationRow = {
   id: string;
   user_id: string;
@@ -197,6 +197,7 @@ Deno.serve(async (request) => {
     if (
       (payload.event_type !== 'new_order'
         && payload.event_type !== 'order_ready'
+        && payload.event_type !== 'order_progress'
         && payload.event_type !== 'dispatch_pending')
       || (payload.event_type !== 'dispatch_pending' && !payload.order_id)
     ) {
@@ -208,7 +209,7 @@ Deno.serve(async (request) => {
     });
     if (payload.event_type !== 'dispatch_pending') {
       const { data: order, error: orderError } = await admin.from('orders')
-        .select('id, buyer_id, status, payment_method, payment_status')
+        .select('id, buyer_id, assigned_delivery_id, status, payment_method, payment_status')
         .eq('id', payload.order_id!)
         .maybeSingle();
       if (orderError) throw orderError;
@@ -219,7 +220,7 @@ Deno.serve(async (request) => {
           || (order.payment_method === 'monnify' && order.payment_status !== 'paid')) {
           return respond({ error: 'You cannot send a new-order notification for this order.' }, 403);
         }
-      } else {
+      } else if (payload.event_type === 'order_ready') {
         const { data: profile, error: profileError } = await admin.from('profiles')
           .select('role')
           .eq('id', userData.user.id)
@@ -245,6 +246,46 @@ Deno.serve(async (request) => {
         if (storesError) throw storesError;
         if (!(stores || []).some((store) => store.owner_id === userData.user.id)) {
           return respond({ error: 'Only a seller for this order can send its ready notification.' }, 403);
+        }
+      } else {
+        const { data: profile, error: profileError } = await admin.from('profiles')
+          .select('role')
+          .eq('id', userData.user.id)
+          .maybeSingle();
+        if (profileError) throw profileError;
+
+        const isBuyer = order.buyer_id === userData.user.id;
+        const { data: riderFulfillments, error: riderFulfillmentsError } = await admin
+          .from('order_delivery_fulfillments')
+          .select('id')
+          .eq('order_id', order.id)
+          .eq('rider_id', userData.user.id)
+          .limit(1);
+        if (riderFulfillmentsError) throw riderFulfillmentsError;
+        const isRider = profile?.role === 'delivery'
+          && (order.assigned_delivery_id === userData.user.id || (riderFulfillments || []).length > 0);
+
+        let isSeller = false;
+        if (profile?.role === 'seller') {
+          const { data: orderItems, error: itemsError } = await admin.from('order_items')
+            .select('product_id')
+            .eq('order_id', order.id);
+          if (itemsError) throw itemsError;
+          const productIds = [...new Set((orderItems || []).map((item) => item.product_id))];
+          const { data: products, error: productsError } = productIds.length
+            ? await admin.from('products').select('id, store_id').in('id', productIds)
+            : { data: [], error: null };
+          if (productsError) throw productsError;
+          const storeIds = [...new Set((products || []).map((product) => product.store_id))];
+          const { data: stores, error: storesError } = storeIds.length
+            ? await admin.from('stores').select('owner_id').in('id', storeIds)
+            : { data: [], error: null };
+          if (storesError) throw storesError;
+          isSeller = (stores || []).some((store) => store.owner_id === userData.user.id);
+        }
+
+        if (!isBuyer && !isRider && !isSeller) {
+          return respond({ error: 'Only an order participant can dispatch its progress notification.' }, 403);
         }
       }
     }
@@ -322,6 +363,13 @@ Deno.serve(async (request) => {
           body: notification.body,
           sound: 'default',
           channelId: 'orders',
+          ...(notification.event_type === 'order_progress'
+            ? {
+              sticky: !['completed', 'cancelled'].includes(String(notification.payload.status || '')),
+              autoDismiss: ['completed', 'cancelled'].includes(String(notification.payload.status || '')),
+              collapseId: `getbuy-order-${notification.order_id || notification.id}`,
+            }
+            : {}),
           data: {
             ...notification.payload,
             notification_id: notification.id,
@@ -369,6 +417,7 @@ Deno.serve(async (request) => {
               notification_id: notification.id,
               order_id: notification.order_id,
               event_type: notification.event_type,
+              status: notification.payload.status,
             });
             if (response.ok) {
               delivered = true;
