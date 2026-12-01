@@ -36,6 +36,7 @@ import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 WebBrowser.maybeCompleteAuthSession();
 const SUPPORT_EMAIL = 'support@getbuy.com.ng';
 const PAYMENT_SIMULATOR_AVAILABLE = __DEV__;
+const EMAIL_OTP_MAX_LENGTH = 8;
 const isValidEmailOtp = (token: string) => /^\d{6,8}$/.test(token);
 const WEB_PUSH_PUBLIC_KEY = typeof Constants.expoConfig?.extra?.webPushVapidPublicKey === 'string'
   ? Constants.expoConfig.extra.webPushVapidPublicKey
@@ -8167,16 +8168,9 @@ function AppContent() {
           Enter the code we sent to {email.trim()} to verify your email and finish creating your account.
         </Text>
         <Text style={styles.fieldLabel}>Email verification code</Text>
-        <TextInput
+        <OtpCodeInput
           accessibilityLabel="Email verification code"
-          autoComplete="one-time-code"
-          keyboardType="number-pad"
-          maxLength={8}
-          onChangeText={(value) => setSignupCode(value.replace(/\D/g, '').slice(0, 8))}
-          placeholder="••••••••"
-          placeholderTextColor="#143A73"
-          style={styles.recoveryCodeInput}
-          textContentType="oneTimeCode"
+          onChangeText={setSignupCode}
           value={signupCode}
         />
         <View style={styles.recoveryResendRow}>
@@ -8243,16 +8237,9 @@ function AppContent() {
           We’ve sent a verification code to {email.trim()}. Enter the code below to continue.
         </Text>
         <Text style={styles.fieldLabel}>Enter verification code</Text>
-        <TextInput
+        <OtpCodeInput
           accessibilityLabel="Password reset verification code"
-          autoComplete="one-time-code"
-          keyboardType="number-pad"
-          maxLength={8}
-          onChangeText={(value) => setRecoveryCode(value.replace(/\D/g, '').slice(0, 8))}
-          placeholder="••••••••"
-          placeholderTextColor="#143A73"
-          style={styles.recoveryCodeInput}
-          textContentType="oneTimeCode"
+          onChangeText={setRecoveryCode}
           value={recoveryCode}
         />
         <View style={styles.recoveryResendRow}>
@@ -10702,6 +10689,101 @@ function CodeSentNotice({ message }: { message: string }) {
   );
 }
 
+function OtpCodeInput({
+  accessibilityLabel,
+  onChangeText,
+  value,
+}: {
+  accessibilityLabel: string;
+  onChangeText: (value: string) => void;
+  value: string;
+}) {
+  const inputRef = useRef<React.ElementRef<typeof TextInput> | null>(null);
+  const [isFocused, setIsFocused] = useState(false);
+  const previousValue = useRef(value);
+  const cursorOpacity = useRef(new Animated.Value(0)).current;
+  const digitScales = useRef(
+    Array.from({ length: EMAIL_OTP_MAX_LENGTH }, () => new Animated.Value(1)),
+  ).current;
+
+  useEffect(() => {
+    const changedDigits = Array.from({ length: EMAIL_OTP_MAX_LENGTH }, (_, index) => index)
+      .filter((index) => value[index] && value[index] !== previousValue.current[index]);
+    previousValue.current = value;
+
+    if (changedDigits.length === 0) return;
+
+    const animation = Animated.stagger(
+      35,
+      changedDigits.map((index) => Animated.sequence([
+        Animated.timing(digitScales[index], { toValue: 1.12, duration: 90, useNativeDriver: true }),
+        Animated.spring(digitScales[index], { toValue: 1, speed: 28, bounciness: 6, useNativeDriver: true }),
+      ])),
+    );
+    animation.start();
+    return () => animation.stop();
+  }, [digitScales, value]);
+
+  useEffect(() => {
+    if (!isFocused || value.length >= EMAIL_OTP_MAX_LENGTH) {
+      cursorOpacity.setValue(0);
+      return;
+    }
+
+    cursorOpacity.setValue(1);
+    const animation = Animated.loop(Animated.sequence([
+      Animated.timing(cursorOpacity, { toValue: 0, duration: 450, useNativeDriver: true }),
+      Animated.timing(cursorOpacity, { toValue: 1, duration: 450, useNativeDriver: true }),
+    ]));
+    animation.start();
+    return () => animation.stop();
+  }, [cursorOpacity, isFocused, value.length]);
+
+  return (
+    <Pressable
+      accessible={false}
+      onPress={() => inputRef.current?.focus()}
+      style={styles.otpInputRow}
+    >
+      {Array.from({ length: EMAIL_OTP_MAX_LENGTH }, (_, index) => {
+        const isActive = isFocused && index === value.length && value.length < EMAIL_OTP_MAX_LENGTH;
+        const digit = value[index];
+
+        return (
+          <Animated.View
+            key={index}
+            style={[
+              styles.otpDigitCell,
+              digit && styles.otpDigitCellFilled,
+              isActive && styles.otpDigitCellActive,
+              { transform: [{ scale: digitScales[index] }] },
+            ]}
+          >
+            {digit ? <Text style={styles.otpDigitText}>{digit}</Text> : null}
+            {isActive ? <Animated.View style={[styles.otpCursor, { opacity: cursorOpacity }]} /> : null}
+          </Animated.View>
+        );
+      })}
+      <TextInput
+        ref={inputRef}
+        accessibilityHint="Enter the code from your email."
+        accessibilityLabel={accessibilityLabel}
+        autoComplete="one-time-code"
+        caretHidden
+        keyboardType="number-pad"
+        maxLength={EMAIL_OTP_MAX_LENGTH}
+        onBlur={() => setIsFocused(false)}
+        onChangeText={(code) => onChangeText(code.replace(/\D/g, '').slice(0, EMAIL_OTP_MAX_LENGTH))}
+        onFocus={() => setIsFocused(true)}
+        selectionColor="transparent"
+        style={styles.otpHiddenInput}
+        textContentType="oneTimeCode"
+        value={value}
+      />
+    </Pressable>
+  );
+}
+
 function RoleCard({ icon, title, description, selected, onPress }: { icon: string; title: string; description: string; selected: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [styles.roleCard, selected && styles.selectedCard, pressed && styles.pressedCard]}><View style={styles.iconCircle}><Text style={styles.iconText}>{icon}</Text></View><View style={styles.roleCopy}><Text style={styles.roleTitle}>{title}</Text><Text style={styles.roleDescription}>{description}</Text></View><View style={[styles.radio, selected && styles.radioSelected]}>{selected && <View style={styles.radioDot} />}</View></Pressable>;
 }
@@ -10885,7 +10967,13 @@ const styles = StyleSheet.create({
   accountEyebrow: { color: '#143A73', fontSize: 15, fontWeight: '700', letterSpacing: 0.3, marginTop: 6 },
   accountTitle: { color: '#1D4E89', fontSize: 38, fontWeight: '800', letterSpacing: -1.2, lineHeight: 44, marginTop: 18 },
   accountDescription: { color: '#466A8B', fontSize: 18, lineHeight: 28, marginTop: 10 },
-  recoveryCodeInput: { borderBottomColor: '#1D4E89', borderBottomWidth: 2, color: '#143A73', fontSize: 29, fontWeight: '700', letterSpacing: 14, marginBottom: 34, marginTop: 16, minHeight: 62, paddingHorizontal: 10, textAlign: 'center' },
+  otpInputRow: { flexDirection: 'row', gap: 6, marginBottom: 28, marginTop: 16, position: 'relative', width: '100%' },
+  otpDigitCell: { alignItems: 'center', backgroundColor: '#F6F9FE', borderColor: '#C6D8EC', borderRadius: 13, borderWidth: 1.5, flex: 1, height: 60, justifyContent: 'center', minWidth: 0 },
+  otpDigitCellFilled: { backgroundColor: '#FFF', borderColor: '#9BB8D9' },
+  otpDigitCellActive: { backgroundColor: '#EDF5FF', borderColor: '#0F3D6E', borderWidth: 2, elevation: 2, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.14, shadowRadius: 4 },
+  otpDigitText: { color: '#143A73', fontSize: 23, fontWeight: '800' },
+  otpCursor: { backgroundColor: '#0F3D6E', borderRadius: 2, height: 24, width: 2 },
+  otpHiddenInput: { backgroundColor: 'transparent', borderWidth: 0, bottom: 0, color: 'transparent', fontSize: 24, left: 0, opacity: 0.01, padding: 0, position: 'absolute', right: 0, top: 0 },
   recoveryResendRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 30, marginTop: 2 },
   resendAction: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   recoveryResendText: { color: '#536A86', fontSize: 16 },
