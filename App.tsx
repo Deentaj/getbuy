@@ -35,6 +35,8 @@ import { SafeAreaView, SafeAreaProvider } from 'react-native-safe-area-context';
 
 WebBrowser.maybeCompleteAuthSession();
 const SUPPORT_EMAIL = 'support@getbuy.com.ng';
+const SUPPORT_PHONE = '09031100058';
+const SUPPORT_ADDRESS = 'Cheif palace Abuja';
 const PAYMENT_SIMULATOR_AVAILABLE = __DEV__;
 const EMAIL_OTP_MAX_LENGTH = 8;
 const isValidEmailOtp = (token: string) => /^\d{6,8}$/.test(token);
@@ -3753,6 +3755,14 @@ function AppContent() {
       await Linking.openURL(`mailto:${SUPPORT_EMAIL}`);
     } catch (error: unknown) {
       notify(getErrorMessage(error, 'Unable to open your email app.'));
+    }
+  };
+
+  const callSupport = async () => {
+    try {
+      await Linking.openURL(`tel:${SUPPORT_PHONE}`);
+    } catch (error: unknown) {
+      notify(getErrorMessage(error, 'Unable to open your phone app.'));
     }
   };
 
@@ -10424,8 +10434,35 @@ function AppContent() {
       <Shell>
         <BackButton onPress={() => setScreen('tracking')} />
         <Text style={styles.pageTitleLeft}>How can we help?</Text>
-        <Text style={styles.pageDescriptionLeft}>Find order guidance, chat with customer service, or email the GetBuy support team.</Text>
+        <Text style={styles.pageDescriptionLeft}>Contact GetBuy or find answers to common order questions.</Text>
         {supportChatError ? <Text style={styles.authError}>{supportChatError}</Text> : null}
+        <Text style={styles.dashboardSectionTitle}>Contact GetBuy</Text>
+        <View style={styles.supportOptions}>
+          <View style={styles.supportOption}>
+            <View style={styles.supportIcon}><Ionicons color="#143A73" name="location-outline" size={19} /></View>
+            <View style={styles.productCopy}>
+              <Text style={styles.productName}>Business address</Text>
+              <Text style={styles.productStore}>{SUPPORT_ADDRESS}</Text>
+            </View>
+          </View>
+          <Pressable accessibilityRole="link" onPress={callSupport} style={styles.supportOption}>
+            <View style={styles.supportIcon}><Ionicons color="#143A73" name="call-outline" size={19} /></View>
+            <View style={styles.productCopy}>
+              <Text style={styles.productName}>Call GetBuy support</Text>
+              <Text style={styles.productStore}>{SUPPORT_PHONE}</Text>
+            </View>
+            <Ionicons color="#143A73" name="arrow-forward" size={19} />
+          </Pressable>
+          <Pressable accessibilityRole="link" onPress={contactSupport} style={styles.supportOption}>
+            <View style={styles.supportIcon}><Ionicons color="#143A73" name="mail-outline" size={19} /></View>
+            <View style={styles.productCopy}>
+              <Text style={styles.productName}>Email GetBuy support</Text>
+              <Text style={styles.productStore}>{SUPPORT_EMAIL}</Text>
+            </View>
+            <Ionicons color="#143A73" name="arrow-forward" size={19} />
+          </Pressable>
+        </View>
+        <Text style={styles.dashboardSectionTitle}>Live support</Text>
         <View style={styles.supportOptions}>
           <Pressable
             accessibilityRole="button"
@@ -10464,14 +10501,6 @@ function AppContent() {
                     ? 'Sign in with a buyer account to start a chat'
                     : 'Email support is available for seller and delivery accounts'}
               </Text>
-            </View>
-            <Ionicons color="#143A73" name="arrow-forward" size={19} />
-          </Pressable>
-          <Pressable accessibilityRole="link" onPress={contactSupport} style={styles.supportOption}>
-            <View style={styles.supportIcon}><Ionicons color="#143A73" name="mail-outline" size={19} /></View>
-            <View style={styles.productCopy}>
-              <Text style={styles.productName}>Email GetBuy support</Text>
-              <Text style={styles.productStore}>{SUPPORT_EMAIL}</Text>
             </View>
             <Ionicons color="#143A73" name="arrow-forward" size={19} />
           </Pressable>
