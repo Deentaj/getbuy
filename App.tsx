@@ -23,7 +23,8 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
-  Pressable,
+  Pressable as NativePressable,
+  type PressableProps,
   ScrollView,
   StyleSheet,
   Text,
@@ -6287,7 +6288,20 @@ function AppContent() {
     setNinConsent(false);
     setNinVerificationStatus('unverified');
     setAuthError('');
+    setSupportChatError('');
     setScreen('create');
+  };
+
+  const selectRole = (nextRole: Role) => {
+    setRole(nextRole);
+    setAuthError('');
+    setSupportChatError('');
+  };
+
+  const openRoleChoice = () => {
+    setAuthError('');
+    setSupportChatError('');
+    setScreen('roleChoice');
   };
 
   const goBack = () => {
@@ -6315,6 +6329,8 @@ function AppContent() {
       setScreen('verifyRecovery');
     }
     else if (screen === 'signin') {
+      setAuthError('');
+      setSupportChatError('');
       if (checkoutAfterAuth.current) {
         setScreen('checkout');
       } else if (isGuestBrowsing) {
@@ -6440,7 +6456,7 @@ function AppContent() {
             }}
           />
           {hasRegisteredAccount ? (
-            <Pressable onPress={() => { setRole('buyer'); setScreen('roleChoice'); }} style={styles.welcomeSignIn}>
+            <Pressable onPress={() => { selectRole('buyer'); openRoleChoice(); }} style={styles.welcomeSignIn}>
               <Text style={styles.welcomeSignInText}>Create another account</Text>
             </Pressable>
           ) : (
@@ -6448,7 +6464,7 @@ function AppContent() {
               <Pressable onPress={() => { setRole('buyer'); setIsGuestBrowsing(true); setScreen('signin'); }} style={styles.welcomeSignIn}>
                 <Text style={styles.welcomeSignInText}>Already part of getBuy? Sign in</Text>
               </Pressable>
-              <Pressable onPress={() => setScreen('roleChoice')} style={styles.welcomeSignIn}>
+              <Pressable onPress={openRoleChoice} style={styles.welcomeSignIn}>
                 <Text style={styles.welcomeSignInText}>Selling or delivering? Join as a partner</Text>
               </Pressable>
             </>
@@ -6474,7 +6490,7 @@ function AppContent() {
         <Text style={styles.roleChoiceTitle}>{`Your\nneighbourhood.\nYour marketplace.`}</Text>
         <Text style={styles.roleChoiceQuestion}>How would you like to use getBuy?</Text>
 
-        <Pressable onPress={() => setRole('buyer')} style={[styles.roleChoiceCard, role === 'buyer' && styles.roleChoiceCardSelected]}>
+        <Pressable onPress={() => selectRole('buyer')} style={[styles.roleChoiceCard, role === 'buyer' && styles.roleChoiceCardSelected]}>
           <View style={styles.roleChoiceIconWrap}><Ionicons color="#143A73" name="basket-outline" size={27} /></View>
           <View style={styles.roleChoiceTextWrap}>
             <Text style={styles.roleChoiceCardTitle}>I&apos;m buying groceries</Text>
@@ -6483,7 +6499,7 @@ function AppContent() {
           <View style={[styles.roleChoiceRadio, role === 'buyer' && styles.roleChoiceRadioSelected]}>{role === 'buyer' ? <Ionicons color="#FFF" name="checkmark" size={17} /> : null}</View>
         </Pressable>
 
-        <Pressable onPress={() => setRole('seller')} style={[styles.roleChoiceCard, role === 'seller' && styles.roleChoiceCardSelected]}>
+        <Pressable onPress={() => selectRole('seller')} style={[styles.roleChoiceCard, role === 'seller' && styles.roleChoiceCardSelected]}>
           <View style={styles.roleChoiceIconWrap}><Ionicons color="#143A73" name="storefront-outline" size={27} /></View>
           <View style={styles.roleChoiceTextWrap}>
             <Text style={styles.roleChoiceCardTitle}>I&apos;m a seller</Text>
@@ -6492,7 +6508,7 @@ function AppContent() {
           <View style={[styles.roleChoiceRadio, role === 'seller' && styles.roleChoiceRadioSelected]}>{role === 'seller' ? <Ionicons color="#FFF" name="checkmark" size={17} /> : null}</View>
         </Pressable>
 
-        <Pressable onPress={() => setRole('delivery')} style={[styles.roleChoiceCard, role === 'delivery' && styles.roleChoiceCardSelected]}>
+        <Pressable onPress={() => selectRole('delivery')} style={[styles.roleChoiceCard, role === 'delivery' && styles.roleChoiceCardSelected]}>
           <View style={styles.roleChoiceIconWrap}><Ionicons color="#143A73" name="bicycle-outline" size={27} /></View>
           <View style={styles.roleChoiceTextWrap}>
             <Text style={styles.roleChoiceCardTitle}>I&apos;m a delivery partner</Text>
@@ -6501,10 +6517,9 @@ function AppContent() {
           <View style={[styles.roleChoiceRadio, role === 'delivery' && styles.roleChoiceRadioSelected]}>{role === 'delivery' ? <Ionicons color="#FFF" name="checkmark" size={17} /> : null}</View>
         </Pressable>
 
-        <Pressable onPress={() => { if (!role) setRole('buyer'); beginAccountCreation(); }} style={styles.roleChoicePrimaryButton}>
+        <Pressable onPress={() => { if (!role) selectRole('buyer'); beginAccountCreation(); }} style={styles.roleChoicePrimaryButton}>
           <Text style={styles.roleChoicePrimaryButtonText}>{role === 'seller' ? 'Continue as a seller' : role === 'delivery' ? 'Continue as a delivery partner' : 'Continue as a buyer'}</Text>
         </Pressable>
-        {authError ? <Text style={styles.authError}>{authError}</Text> : null}
 
         <Pressable onPress={() => setScreen('signin')} style={styles.roleChoiceSecondaryTextWrap}>
           <Text style={styles.roleChoiceSecondaryText}>Already have an account? Sign in</Text>
@@ -8104,16 +8119,22 @@ function AppContent() {
         {role === 'seller' || role === 'delivery' ? (
           <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
         ) : null}
-        <Field label="Password" value={password} onChangeText={setPassword} placeholder="••••••••••" secureTextEntry={!showPassword} />
-        <Pressable onPress={() => setShowPassword(!showPassword)} style={styles.showPassword}>
-          <Ionicons color="#143A73" name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={19} style={styles.showPasswordIcon} />
-          <Text style={styles.showPasswordText}>{showPassword ? 'Hide password' : 'Show password'}</Text>
-        </Pressable>
-        <Field label="Confirm password" value={confirmPassword} onChangeText={setConfirmPassword} placeholder="Re-enter your password" secureTextEntry={!showConfirmPassword} />
-        <Pressable onPress={() => setShowConfirmPassword(!showConfirmPassword)} style={styles.showPassword}>
-          <Ionicons color="#143A73" name={showConfirmPassword ? 'eye-off-outline' : 'eye-outline'} size={19} style={styles.showPasswordIcon} />
-          <Text style={styles.showPasswordText}>{showConfirmPassword ? 'Hide confirmation' : 'Show confirmation'}</Text>
-        </Pressable>
+        <PasswordField
+          label="Password"
+          value={password}
+          onChangeText={setPassword}
+          placeholder="••••••••••"
+          secureTextEntry={!showPassword}
+          onToggleVisibility={() => setShowPassword(!showPassword)}
+        />
+        <PasswordField
+          label="Confirm password"
+          value={confirmPassword}
+          onChangeText={setConfirmPassword}
+          placeholder="Re-enter your password"
+          secureTextEntry={!showConfirmPassword}
+          onToggleVisibility={() => setShowConfirmPassword(!showConfirmPassword)}
+        />
         {confirmPassword && password !== confirmPassword ? <Text style={styles.authError}>Passwords do not match.</Text> : null}
         <Text style={styles.formHint}>Use at least 8 characters. You can reveal it to check.</Text>
         <Text style={styles.accountTerms}>
@@ -8442,7 +8463,7 @@ function AppContent() {
           <Text style={styles.rememberLoginLabel}>Remember my email on this device</Text>
         </Pressable>
         <Animated.View style={{ transform: [{ translateX: passwordShake }] }}>
-          <Field
+          <PasswordField
             label="Password"
             value={password}
             onChangeText={(value) => {
@@ -8453,9 +8474,9 @@ function AppContent() {
             placeholder="••••••••••"
             secureTextEntry={!showPassword}
             invalid={isPasswordInvalid}
+            onToggleVisibility={() => setShowPassword(!showPassword)}
           />
         </Animated.View>
-        <Pressable onPress={() => setShowPassword(!showPassword)} style={styles.showPassword}><Text style={styles.showPasswordText}>{showPassword ? 'Hide password' : 'Show password'}</Text></Pressable>
         <Pressable onPress={() => { setRecoveryError(''); setRecoveryNotice(''); setScreen('forgotPassword'); }} hitSlop={8}>
           <Text style={styles.forgotPassword}>Forgot password?</Text>
         </Pressable>
@@ -10686,6 +10707,18 @@ function BackButton({ onPress }: { onPress: () => void }) {
   return <Pressable accessibilityLabel="Go back" accessibilityRole="button" onPress={onPress} style={styles.backButton}><Ionicons color="#1D4E89" name="arrow-back" size={25} /></Pressable>;
 }
 
+function Pressable({ style, ...props }: PressableProps) {
+  return (
+    <NativePressable
+      {...props}
+      style={(state) => [
+        state.pressed && styles.pressablePressed,
+        typeof style === 'function' ? style(state) : style,
+      ]}
+    />
+  );
+}
+
 function CodeSentNotice({ message }: { message: string }) {
   const entrance = useRef(new Animated.Value(0)).current;
 
@@ -10858,6 +10891,34 @@ function Field({ label, value, onChangeText, placeholder, secureTextEntry, keybo
   return <View style={styles.field}><Text style={[styles.fieldLabel, invalid && styles.fieldLabelError]}>{label}</Text><TextInput autoCapitalize={autoCapitalize} keyboardType={keyboardType} multiline={multiline} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor="#8B9DB2" secureTextEntry={secureTextEntry} style={[styles.input, multiline && styles.multilineInput, invalid && styles.inputError]} value={value} /></View>;
 }
 
+function PasswordField({ label, value, onChangeText, placeholder, secureTextEntry, onToggleVisibility, invalid = false }: { label: string; value: string; onChangeText: (value: string) => void; placeholder: string; secureTextEntry: boolean; onToggleVisibility: () => void; invalid?: boolean }) {
+  const visibilityLabel = `${secureTextEntry ? 'Show' : 'Hide'} ${label.toLowerCase()}`;
+  return (
+    <View style={styles.field}>
+      <Text style={[styles.fieldLabel, invalid && styles.fieldLabelError]}>{label}</Text>
+      <View style={[styles.passwordFieldRow, invalid && styles.passwordFieldRowError]}>
+        <TextInput
+          autoCapitalize="none"
+          onChangeText={onChangeText}
+          placeholder={placeholder}
+          placeholderTextColor="#8B9DB2"
+          secureTextEntry={secureTextEntry}
+          style={[styles.input, styles.passwordFieldInput]}
+          value={value}
+        />
+        <Pressable
+          accessibilityLabel={visibilityLabel}
+          accessibilityRole="button"
+          onPress={onToggleVisibility}
+          style={styles.passwordVisibilityButton}
+        >
+          <Ionicons color="#143A73" name={secureTextEntry ? 'eye-outline' : 'eye-off-outline'} size={21} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 function Terms({ onOpen }: { onOpen: () => void }) {
   return (
     <Text style={styles.terms}>
@@ -10940,8 +11001,8 @@ const styles = StyleSheet.create({
   roleChoiceRadio: { alignItems: 'center', borderColor: '#1B4D8F', borderRadius: 999, borderWidth: 2, height: 24, justifyContent: 'center', width: 24 },
   roleChoiceRadioSelected: { backgroundColor: '#1B4D8F' },
   roleChoiceCheck: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
-  roleChoicePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, marginTop: 14, paddingHorizontal: 14, paddingVertical: 15 },
-  roleChoicePrimaryButtonText: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', textAlign: 'center' },
+  roleChoicePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, justifyContent: 'center', marginTop: 14, minHeight: 54, paddingHorizontal: 16, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  roleChoicePrimaryButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', textAlign: 'center' },
   roleChoiceSecondaryTextWrap: { alignItems: 'center', marginTop: 16 },
   roleChoiceSecondaryText: { color: '#1D4E89', fontSize: 15, fontWeight: '600', textAlign: 'center' },
   roleChoiceNote: { color: '#466A8B', fontSize: 12, lineHeight: 18, marginTop: 18, textAlign: 'left' },
@@ -10965,13 +11026,14 @@ const styles = StyleSheet.create({
   radioDot: { backgroundColor: '#143A73', borderRadius: 5, height: 10, width: 10 },
   footer: { marginTop: 20 },
   ownershipFooter: { backgroundColor: '#FFFFFF', borderTopColor: '#D6E4F2', borderTopWidth: StyleSheet.hairlineWidth, color: '#71839A', fontSize: 10, fontWeight: '700', letterSpacing: 0.8, paddingHorizontal: 12, paddingVertical: 8, textAlign: 'center' },
-  primaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 18, flexDirection: 'row', height: 62, justifyContent: 'center', marginTop: 18 },
-  disabledButton: { backgroundColor: '#A8C4E2' },
-  pressedButton: { opacity: 0.8 },
+  primaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', height: 56, justifyContent: 'center', marginTop: 18, paddingHorizontal: 18, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  disabledButton: { backgroundColor: '#B7C7D9' },
+  pressedButton: { opacity: 0.86 },
+  pressablePressed: { transform: [{ scale: 0.985 }] },
   primaryButtonSpinner: { marginRight: 10 },
-  primaryText: { color: '#FFF', fontSize: 22, fontWeight: '800', letterSpacing: -0.5 },
+  primaryText: { color: '#FFF', fontSize: 16, fontWeight: '800', letterSpacing: 0.1 },
   arrow: { color: '#D5F0FF', fontSize: 22, marginLeft: 10 },
-  secondaryButton: { alignItems: 'center', borderColor: '#A8C4E2', borderRadius: 14, borderWidth: 1, height: 56, justifyContent: 'center', marginTop: 12 },
+  secondaryButton: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#C9D8E8', borderRadius: 14, borderWidth: 1, height: 52, justifyContent: 'center', marginTop: 12, paddingHorizontal: 18 },
   secondaryText: { color: '#143A73', fontSize: 15, fontWeight: '700' },
   terms: { color: '#7D91A8', fontSize: 11, lineHeight: 16, marginTop: 12, textAlign: 'center' },
   termsLink: { color: '#143A73', fontWeight: '700', textDecorationLine: 'underline' },
@@ -11018,9 +11080,6 @@ const styles = StyleSheet.create({
   codeSentText: { color: '#276533', flex: 1, fontSize: 14, fontWeight: '700', lineHeight: 20 },
   changeRolePill: { alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 24, marginBottom: 34, marginTop: 24, paddingHorizontal: 18, paddingVertical: 11 },
   changeRoleText: { color: '#143A73', fontSize: 13, fontWeight: '800', letterSpacing: 0.2 },
-  showPassword: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', marginBottom: 18, marginTop: -4, paddingVertical: 7 },
-  showPasswordIcon: { color: '#143A73', fontSize: 20, marginRight: 10 },
-  showPasswordText: { color: '#143A73', fontSize: 15, fontWeight: '700' },
   accountTerms: { color: '#6B7F99', fontSize: 15, lineHeight: 23, marginTop: 26 },
   registeredLink: { alignItems: 'center', paddingVertical: 20 },
   registeredLinkText: { color: '#143A73', fontSize: 17, fontWeight: '700' },
@@ -11029,6 +11088,10 @@ const styles = StyleSheet.create({
   fieldLabelError: { color: '#B42318' },
   input: { backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 14, borderWidth: 1, color: '#1B2B40', fontSize: 18, height: 56, paddingHorizontal: 16 },
   inputError: { backgroundColor: '#FFF5F5', borderColor: '#D92D20', borderWidth: 2 },
+  passwordFieldRow: { alignItems: 'center', backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 14, borderWidth: 1, flexDirection: 'row', height: 56, paddingRight: 8 },
+  passwordFieldRowError: { backgroundColor: '#FFF5F5', borderColor: '#D92D20', borderWidth: 2 },
+  passwordFieldInput: { backgroundColor: 'transparent', borderColor: 'transparent', borderRadius: 0, borderWidth: 0, flex: 1, height: '100%', minWidth: 0, paddingHorizontal: 16, paddingVertical: 0 },
+  passwordVisibilityButton: { alignItems: 'center', backgroundColor: '#E8EEF6', borderRadius: 9, height: 38, justifyContent: 'center', minWidth: 40 },
   multilineInput: { height: 92, paddingTop: 14, textAlignVertical: 'top' },
   imagePicker: { alignItems: 'center', backgroundColor: '#F4F8FC', borderColor: '#8FB8E8', borderRadius: 16, borderStyle: 'dashed', borderWidth: 1.5, justifyContent: 'center', minHeight: 150, overflow: 'hidden' },
   imagePickerIcon: { color: '#143A73', fontSize: 32, fontWeight: '300' },
@@ -11055,10 +11118,10 @@ const styles = StyleSheet.create({
   authWelcomePerk: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 24, paddingHorizontal: 12, paddingVertical: 11 },
   authWelcomePerkCheck: { color: '#BFE6D0', fontSize: 15, fontWeight: '800', marginRight: 8 },
   authWelcomePerkText: { color: '#F3F8FF', flexShrink: 1, fontSize: 12, fontWeight: '600' },
-  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 17, flexDirection: 'row', justifyContent: 'center', marginTop: 20, minHeight: 60, paddingHorizontal: 16 },
-  authWelcomePrimaryText: { color: '#FFF', flexShrink: 1, fontSize: 17, fontWeight: '800', textAlign: 'center' },
+  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 20, minHeight: 56, paddingHorizontal: 16, shadowColor: '#071D36', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
+  authWelcomePrimaryText: { color: '#FFF', flexShrink: 1, fontSize: 16, fontWeight: '800', textAlign: 'center' },
   authWelcomeArrow: { marginLeft: 10 },
-  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 16, borderWidth: 1, justifyContent: 'center', marginTop: 12, minHeight: 56, paddingHorizontal: 16 },
+  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 14, borderWidth: 1, justifyContent: 'center', marginTop: 12, minHeight: 52, paddingHorizontal: 16 },
   authWelcomeSecondaryText: { color: '#143A73', fontSize: 15, fontWeight: '700' },
   authWelcomeAdminNote: { color: '#536A86', fontSize: 13, lineHeight: 20, marginTop: 18, textAlign: 'center' },
   rememberLoginRow: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', marginBottom: 14, marginTop: -4, minHeight: 36, paddingRight: 8 },
@@ -11072,13 +11135,13 @@ const styles = StyleSheet.create({
   authDividerLine: { backgroundColor: '#D6E4F2', flex: 1, height: 1 },
   authDividerText: { color: '#6B7F99', fontSize: 13, fontWeight: '600' },
   socialButtons: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  socialButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, flex: 1, flexDirection: 'row', height: 52, justifyContent: 'center', paddingHorizontal: 8 },
+  socialButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 12, borderWidth: 1, elevation: 1, flex: 1, flexDirection: 'row', height: 50, justifyContent: 'center', paddingHorizontal: 8 },
   socialButtonText: { color: '#143A73', fontSize: 17, fontWeight: '800', marginRight: 7 },
   socialButtonLabel: { color: '#1B2B40', fontSize: 13, fontWeight: '700' },
   socialAuthHint: { color: '#7D91A8', fontSize: 11, lineHeight: 16, marginTop: 10, textAlign: 'center' },
   forgotPassword: { color: '#143A73', fontSize: 13, fontWeight: '600', marginBottom: 10, textAlign: 'right' },
   locationHint: { alignItems: 'center', flexDirection: 'row', marginBottom: 10, paddingVertical: 8 },
-  currentLocationButton: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#D9EAFD', borderColor: '#A8C4E2', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginBottom: 10, marginTop: 16, minHeight: 48, paddingHorizontal: 15 },
+  currentLocationButton: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#EDF5FF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, flexDirection: 'row', marginBottom: 10, marginTop: 16, minHeight: 46, paddingHorizontal: 15 },
   currentLocationIcon: { marginRight: 9 },
   currentLocationButtonText: { color: '#143A73', fontSize: 14, fontWeight: '800' },
   locationCard: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 18, flexDirection: 'row', marginBottom: 12, padding: 18 },
@@ -11142,7 +11205,7 @@ const styles = StyleSheet.create({
   progressIndicator: { alignSelf: 'center', backgroundColor: '#1D4E89', borderRadius: 999, height: 5, marginTop: 22, width: 84 },
   marketBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, paddingHorizontal: 2 },
   headerActions: { alignItems: 'center', flexDirection: 'row', gap: 10 },
-  notificationButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 22, borderWidth: 1, height: 44, justifyContent: 'center', width: 44 },
+  notificationButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, elevation: 1, height: 44, justifyContent: 'center', width: 44 },
   notificationBadge: { alignItems: 'center', backgroundColor: '#D94A4A', borderColor: '#FFF', borderRadius: 10, borderWidth: 1, height: 19, justifyContent: 'center', minWidth: 19, paddingHorizontal: 4, position: 'absolute', right: -3, top: -3 },
   notificationBadgeText: { color: '#FFF', fontSize: 9, fontWeight: '800' },
   marketBrandWrap: { alignItems: 'center', flexDirection: 'row' },
@@ -11168,9 +11231,9 @@ const styles = StyleSheet.create({
   statBox: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 14, flex: 1, marginRight: 8, paddingVertical: 18 },
   statValue: { color: '#1D4E89', fontSize: 28, fontWeight: '800' },
   statLabel: { color: '#466A8B', fontSize: 12, marginTop: 6 },
-  primaryDarkButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 16, marginTop: 24, paddingHorizontal: 18, paddingVertical: 16 },
-  primaryDarkButtonLarge: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 18, marginTop: 24, paddingHorizontal: 20, paddingVertical: 18 },
-  primaryDarkButtonText: { color: '#FFFFFF', fontSize: 20, fontWeight: '800' },
+  primaryDarkButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, justifyContent: 'center', marginTop: 24, minHeight: 52, paddingHorizontal: 18, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  primaryDarkButtonLarge: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, justifyContent: 'center', marginTop: 24, minHeight: 56, paddingHorizontal: 20, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  primaryDarkButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800' },
   sectionTitleSale: { color: '#1D4E89', fontSize: 24, fontWeight: '800', marginTop: 26, marginBottom: 10 },
   orderCard: { backgroundColor: '#F2F7FF', borderColor: '#C9DBF3', borderRadius: 18, borderWidth: 1, padding: 14 },
   orderHeadRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
@@ -11181,12 +11244,12 @@ const styles = StyleSheet.create({
   orderSub: { color: '#466A8B', fontSize: 14, marginTop: 6 },
   orderTotal: { color: '#1B2B40', fontSize: 15, fontWeight: '700', marginTop: 10 },
   orderMeta: { color: '#466A8B', fontSize: 13, lineHeight: 19, marginTop: 10 },
-  lightPanelButton: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 14, marginTop: 14, paddingVertical: 14 },
-  lightPanelButtonText: { color: '#1D4E89', fontSize: 18, fontWeight: '800' },
+  lightPanelButton: { alignItems: 'center', backgroundColor: '#EDF5FF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, justifyContent: 'center', marginTop: 14, minHeight: 48, paddingHorizontal: 14 },
+  lightPanelButtonText: { color: '#1D4E89', fontSize: 15, fontWeight: '800' },
   orderCardSecondary: { backgroundColor: '#F2F7FF', borderColor: '#C9DBF3', borderRadius: 18, borderWidth: 1, marginTop: 14, padding: 14 },
   warningTag: { alignSelf: 'flex-start', backgroundColor: '#F3E1D4', borderRadius: 999, marginTop: 10, paddingHorizontal: 10, paddingVertical: 6 },
   warningTagText: { color: '#8C5B2A', fontSize: 12, fontWeight: '700' },
-  primaryDarkButtonSecondary: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, marginTop: 14, paddingVertical: 14 },
+  primaryDarkButtonSecondary: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 12, elevation: 1, justifyContent: 'center', marginTop: 14, minHeight: 48, paddingHorizontal: 14 },
   inventorySectionHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginTop: 24 },
   inventorySectionTitle: { color: '#1B2B40', fontSize: 24, fontWeight: '800' },
   inventoryMeta: { color: '#466A8B', fontSize: 12, fontWeight: '700' },
@@ -11199,7 +11262,7 @@ const styles = StyleSheet.create({
   sellerListingEyebrow: { color: '#286446', fontSize: 13, fontWeight: '800', letterSpacing: 0.6, marginBottom: 20 },
   sellerListingTitle: { color: '#143A73', fontSize: 34, fontWeight: '800', letterSpacing: -1, lineHeight: 40 },
   sellerListingDescription: { color: '#6A7D72', fontSize: 16, lineHeight: 24, marginBottom: 28, marginTop: 12 },
-  bulkModeButton: { alignItems: 'center', alignSelf: 'flex-start', borderColor: '#A8C4E2', borderRadius: 12, borderWidth: 1, flexDirection: 'row', gap: 9, marginBottom: 22, paddingHorizontal: 13, paddingVertical: 11 },
+  bulkModeButton: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#FFFFFF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, flexDirection: 'row', gap: 9, marginBottom: 22, minHeight: 42, paddingHorizontal: 13 },
   bulkModeButtonText: { color: '#143A73', fontSize: 14, fontWeight: '700' },
   bulkPhotoActions: { flexDirection: 'row', gap: 12, marginBottom: 16 },
   bulkPhotoAction: { alignItems: 'center', backgroundColor: '#F2F7FF', borderColor: '#C9DBF3', borderRadius: 14, borderWidth: 1, flex: 1, minHeight: 110, justifyContent: 'center', padding: 12 },
@@ -11273,7 +11336,7 @@ const styles = StyleSheet.create({
   sellerReviewDate: { color: '#7D91A8', fontSize: 10, marginTop: 4 },
   sellerMetricValue: { color: '#143A73', fontSize: 29, fontWeight: '800' },
   sellerMetricLabel: { color: '#536A86', fontSize: 12, lineHeight: 16, marginTop: 6 },
-  sellerAddButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 16, justifyContent: 'center', marginTop: 20, minHeight: 58 },
+  sellerAddButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, justifyContent: 'center', marginTop: 20, minHeight: 54, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
   sellerAddButtonContent: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   sellerAddButtonText: { color: '#FFF', fontSize: 17, fontWeight: '800' },
   sellerSectionTitle: { color: '#1B2B40', fontSize: 23, fontWeight: '800', letterSpacing: -0.5 },
@@ -11377,9 +11440,9 @@ const styles = StyleSheet.create({
   marketProductMeta: { color: '#6B7F99', fontSize: 12, marginTop: 4 },
   marketProductFooter: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 12, paddingBottom: 12, paddingTop: 6 },
   marketProductLink: { color: '#0F3D6E', fontSize: 12, fontWeight: '700' },
-  marketProductAdd: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 18, height: 30, justifyContent: 'center', width: 30 },
+  marketProductAdd: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 12, elevation: 1, height: 36, justifyContent: 'center', width: 36 },
   marketProductAddText: { color: '#FFFFFF', fontSize: 20, lineHeight: 20 },
-  marketLoadMoreButton: { alignItems: 'center', alignSelf: 'center', backgroundColor: '#FFFFFF', borderColor: '#A8C4E2', borderRadius: 14, borderWidth: 1, marginBottom: 8, marginTop: 4, minHeight: 48, justifyContent: 'center', paddingHorizontal: 22 },
+  marketLoadMoreButton: { alignItems: 'center', alignSelf: 'center', backgroundColor: '#FFFFFF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, elevation: 1, marginBottom: 8, marginTop: 4, minHeight: 46, justifyContent: 'center', paddingHorizontal: 22 },
   marketLoadMoreText: { color: '#143A73', fontSize: 14, fontWeight: '800' },
   recentOrderCard: { backgroundColor: '#F7FAFF', borderColor: '#C9DBF3', borderRadius: 18, borderWidth: 1, marginTop: 18, paddingHorizontal: 16, paddingVertical: 14 },
   recentOrderHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
@@ -11417,7 +11480,7 @@ const styles = StyleSheet.create({
   heroEyebrow: { color: '#D5F0FF', fontSize: 10, fontWeight: '800', letterSpacing: 1.2 },
   heroTitle: { color: '#FFF', fontSize: 22, fontWeight: '800', lineHeight: 27, marginTop: 8, maxWidth: 210 },
   heroSubtitle: { color: '#C9DFFF', fontSize: 12, lineHeight: 18, marginTop: 7, maxWidth: 205 },
-  heroButton: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 10, flexDirection: 'row', marginTop: 14, paddingHorizontal: 11, paddingVertical: 8 },
+  heroButton: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderColor: 'rgba(255,255,255,0.2)', borderRadius: 10, borderWidth: 1, flexDirection: 'row', marginTop: 14, minHeight: 36, paddingHorizontal: 11 },
   heroButtonText: { color: '#143A73', fontSize: 11, fontWeight: '800' },
   heroButtonArrow: { color: '#143A73', fontSize: 16, marginLeft: 5 },
   heroEmoji: { alignSelf: 'flex-end', fontSize: 84, marginBottom: -16, marginLeft: -18, transform: [{ rotate: '-12deg' }] },
@@ -11438,7 +11501,7 @@ const styles = StyleSheet.create({
   productName: { color: '#1B2B40', fontSize: 14, fontWeight: '700' },
   productStore: { color: '#6B7F99', fontSize: 12, marginTop: 4 },
   productPrice: { color: '#143A73', fontSize: 13, fontWeight: '700', marginTop: 6 },
-  addButton: { alignItems: 'center', backgroundColor: '#143A73', borderRadius: 12, height: 36, justifyContent: 'center', width: 36 },
+  addButton: { alignItems: 'center', backgroundColor: '#143A73', borderRadius: 12, elevation: 1, height: 38, justifyContent: 'center', width: 38 },
   addButtonDisabled: { backgroundColor: '#EEF2F6' },
   addButtonText: { color: '#D5F0FF', fontSize: 22, lineHeight: 24 },
   saveButton: { alignItems: 'center', height: 32, justifyContent: 'center', marginRight: 7, width: 28 },
@@ -11446,7 +11509,7 @@ const styles = StyleSheet.create({
   emptyText: { color: '#6B7F99', fontSize: 14, marginTop: 24, textAlign: 'center' },
   detailPanel: { backgroundColor: '#FFF', borderColor: '#A8C4E2', borderRadius: 18, borderWidth: 1, marginTop: 20, padding: 18 },
   detailTopBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' },
-  detailCartButton: { alignItems: 'center', justifyContent: 'center', minHeight: 42, position: 'relative', width: 42 },
+  detailCartButton: { alignItems: 'center', backgroundColor: '#F3F7FC', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, justifyContent: 'center', minHeight: 42, position: 'relative', width: 42 },
   detailGallery: { position: 'relative' },
   detailGalleryCount: { backgroundColor: 'rgba(20, 58, 115, 0.82)', borderRadius: 12, bottom: 10, paddingHorizontal: 10, paddingVertical: 6, position: 'absolute', right: 10 },
   detailGalleryCountText: { color: '#FFF', fontSize: 11, fontWeight: '700' },
@@ -11471,7 +11534,7 @@ const styles = StyleSheet.create({
   relatedProductCard: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 13, borderWidth: 1, flexDirection: 'row', marginTop: 10, padding: 10 },
   variantEditorHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginTop: 18 },
   variantEditorCard: { backgroundColor: '#F7FAFF', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, marginTop: 10, padding: 12 },
-  variantAddButton: { alignItems: 'center', flexDirection: 'row', gap: 5, marginLeft: 8, paddingVertical: 8 },
+  variantAddButton: { alignItems: 'center', backgroundColor: '#EDF5FF', borderRadius: 10, flexDirection: 'row', gap: 5, marginLeft: 8, minHeight: 36, paddingHorizontal: 10 },
   variantAddButtonText: { color: '#143A73', fontSize: 12, fontWeight: '800' },
   detailMetaRow: { flexDirection: 'row', gap: 12, marginTop: 16 },
   detailMetaItem: { backgroundColor: '#F3F7FC', borderRadius: 12, flex: 1, padding: 12 },
@@ -11504,10 +11567,10 @@ const styles = StyleSheet.create({
   cartAvailability: { color: '#6B7F99', fontSize: 11, marginTop: 5 },
   cartProductDescription: { color: '#536A86', fontSize: 12, lineHeight: 17, marginTop: 7 },
   cartQuantityControls: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: '#F3F7FC', borderColor: '#D6E4F2', borderRadius: 9, borderWidth: 1, flexDirection: 'row', marginTop: 10, overflow: 'hidden' },
-  cartQuantityButton: { alignItems: 'center', height: 34, justifyContent: 'center', width: 36 },
+  cartQuantityButton: { alignItems: 'center', height: 38, justifyContent: 'center', width: 38 },
   cartQuantityButtonDisabled: { opacity: 0.4 },
   cartQuantityText: { color: '#1B2B40', fontSize: 14, fontWeight: '700', minWidth: 30, textAlign: 'center' },
-  cartRemoveButton: { alignItems: 'center', backgroundColor: '#FFF5F5', borderRadius: 12, height: 38, justifyContent: 'center', marginLeft: 8, width: 38 },
+  cartRemoveButton: { alignItems: 'center', backgroundColor: '#FFF7F6', borderColor: '#F0D8D5', borderRadius: 12, borderWidth: 1, height: 38, justifyContent: 'center', marginLeft: 8, width: 38 },
   cartItemActions: { alignItems: 'center', flexDirection: 'row', flexWrap: 'wrap', gap: 9, marginTop: 4 },
   cartActionLink: { paddingHorizontal: 2, paddingVertical: 8 },
   cartSaveText: { color: '#6B7F70', fontSize: 12, fontWeight: '600' },
@@ -11525,7 +11588,7 @@ const styles = StyleSheet.create({
   promoModalCard: { backgroundColor: '#FFF', borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 22, paddingBottom: 34 },
   promoModalHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 16 },
   promoCodeInput: { backgroundColor: '#F7FAFF', borderColor: '#C9DBF3', borderRadius: 12, borderWidth: 1, color: '#1B2B40', fontSize: 16, marginBottom: 14, paddingHorizontal: 14, paddingVertical: 13 },
-  cartCheckoutButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 17, flexDirection: 'row', justifyContent: 'center', marginTop: 14, minHeight: 58, paddingHorizontal: 18 },
+  cartCheckoutButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 14, minHeight: 54, paddingHorizontal: 18, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
   cartCheckoutText: { color: '#FFF', fontSize: 16, fontWeight: '800', marginRight: 10 },
   shoppingSafeArea: { backgroundColor: '#FFF' },
   shoppingContainer: { backgroundColor: '#FFF' },
@@ -11534,9 +11597,9 @@ const styles = StyleSheet.create({
   shoppingFooterLabel: { color: '#5D7189', fontSize: 10, fontWeight: '800', letterSpacing: 1 },
   shoppingFooterAmount: { color: '#143A73', fontSize: 24, fontWeight: '900', marginTop: 3 },
   shoppingFooterHint: { color: '#73849A', fontSize: 11, fontWeight: '600', marginTop: 2 },
-  shoppingFooterButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 16, elevation: 3, flexDirection: 'row', gap: 9, justifyContent: 'center', minHeight: 58, minWidth: 170, paddingHorizontal: 17, shadowColor: '#0F6B46', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
-  shoppingFooterButtonDisabled: { backgroundColor: '#A8C4E2' },
-  shoppingFooterButtonText: { color: '#FFF', fontSize: 17, fontWeight: '800', textAlign: 'center' },
+  shoppingFooterButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 14, elevation: 2, flexDirection: 'row', gap: 9, justifyContent: 'center', minHeight: 54, minWidth: 170, paddingHorizontal: 17, shadowColor: '#0F6B46', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  shoppingFooterButtonDisabled: { backgroundColor: '#B7C7D9' },
+  shoppingFooterButtonText: { color: '#FFF', fontSize: 15, fontWeight: '800', textAlign: 'center' },
   guestCheckoutCard: { alignItems: 'center', backgroundColor: '#F7FAFF', borderColor: '#C9DBF3', borderRadius: 18, borderWidth: 1, marginTop: 24, padding: 18 },
   guestCheckoutIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 28, height: 56, justifyContent: 'center', width: 56 },
   guestCheckoutTitle: { color: '#143A73', fontSize: 20, fontWeight: '800', marginTop: 14 },
@@ -11551,9 +11614,9 @@ const styles = StyleSheet.create({
   substitutionBuyerOffer: { backgroundColor: '#F2F7FF', borderRadius: 12, marginTop: 8, padding: 11 },
   substitutionOfferText: { color: '#536A86', fontSize: 12, lineHeight: 18, marginTop: 4 },
   substitutionResponseRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
-  substitutionAcceptButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 9, paddingHorizontal: 14, paddingVertical: 8 },
+  substitutionAcceptButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 10, justifyContent: 'center', minHeight: 38, paddingHorizontal: 14 },
   substitutionAcceptText: { color: '#FFF', fontSize: 12, fontWeight: '800' },
-  substitutionDeclineButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 9, borderWidth: 1, paddingHorizontal: 14, paddingVertical: 8 },
+  substitutionDeclineButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 10, borderWidth: 1, justifyContent: 'center', minHeight: 38, paddingHorizontal: 14 },
   substitutionDeclineText: { color: '#536A86', fontSize: 12, fontWeight: '700' },
   orderFeatureSection: { marginTop: 24 },
   featureCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, marginTop: 10, padding: 13 },
@@ -11607,7 +11670,7 @@ const styles = StyleSheet.create({
   notificationCountText: { color: '#143A73', fontSize: 12, fontWeight: '800' },
   notificationSetup: { backgroundColor: '#FFF8E8', borderRadius: 12, marginTop: 14, padding: 12 },
   notificationSetupHint: { color: '#76520E', fontSize: 13, lineHeight: 19 },
-  enableBrowserPushButton: { alignSelf: 'flex-start', backgroundColor: '#143A73', borderRadius: 9, marginTop: 10, paddingHorizontal: 13, paddingVertical: 9 },
+  enableBrowserPushButton: { alignSelf: 'flex-start', backgroundColor: '#143A73', borderRadius: 10, elevation: 1, justifyContent: 'center', marginTop: 10, minHeight: 38, paddingHorizontal: 13 },
   enableBrowserPushButtonText: { color: '#FFF', fontSize: 12, fontWeight: '800' },
   paymentOption: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 10, minHeight: 68, paddingHorizontal: 14 },
   paymentRadioEmpty: { borderColor: '#A8C4E2', borderRadius: 11, borderWidth: 2, height: 22, width: 22 },
@@ -11660,8 +11723,8 @@ const styles = StyleSheet.create({
   adminTitle: { color: '#143A73', fontSize: 28, fontWeight: '800', letterSpacing: -0.8, marginTop: 4 },
   adminSubtitle: { color: '#536A86', fontSize: 13, lineHeight: 19, marginTop: 4 },
   adminHeaderActions: { alignItems: 'center', flexDirection: 'row', gap: 8, marginTop: 8 },
-  adminIconButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 11, borderWidth: 1, height: 40, justifyContent: 'center', width: 40 },
-  adminSignOutButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#E7D2D2', borderRadius: 11, borderWidth: 1, flexDirection: 'row', gap: 5, minHeight: 40, paddingHorizontal: 11 },
+  adminIconButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 12, borderWidth: 1, elevation: 1, height: 42, justifyContent: 'center', width: 42 },
+  adminSignOutButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#E7D2D2', borderRadius: 12, borderWidth: 1, flexDirection: 'row', gap: 5, minHeight: 42, paddingHorizontal: 11 },
   adminSignOutText: { color: '#9C3D3D', fontSize: 12, fontWeight: '700' },
   adminTabBar: { marginHorizontal: -8, marginTop: 20 },
   adminTabScroll: { gap: 8, paddingHorizontal: 8, paddingBottom: 4 },
@@ -11722,9 +11785,9 @@ const styles = StyleSheet.create({
   verificationContact: { alignSelf: 'flex-start', marginTop: 4, paddingVertical: 3 },
   verificationContactText: { color: '#0F3D6E', fontSize: 13, fontWeight: '700', textDecorationLine: 'underline' },
   verificationActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
-  verificationApproveButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 11, flex: 1, paddingVertical: 12 },
+  verificationApproveButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 11, elevation: 1, flex: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 10 },
   verificationApproveText: { color: '#FFF', fontSize: 14, fontWeight: '800' },
-  verificationRejectButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D6A4A4', borderRadius: 11, borderWidth: 1, flex: 1, paddingVertical: 12 },
+  verificationRejectButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#E2C2C2', borderRadius: 11, borderWidth: 1, flex: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 10 },
   verificationRejectText: { color: '#9C3D3D', fontSize: 14, fontWeight: '800' },
   dashboardNotice: { color: '#143A73', fontSize: 13, fontWeight: '600', marginTop: 12, textAlign: 'center' },
   profileHeader: { alignItems: 'center', flexDirection: 'row', marginTop: 28 },
@@ -11767,26 +11830,26 @@ const styles = StyleSheet.create({
   profileDetailDivider: { backgroundColor: '#E7EEF7', height: 1, marginVertical: 10 },
   profileDetailHint: { color: '#6B7F99', fontSize: 12, lineHeight: 17, marginTop: 4 },
   profileEditActions: { flexDirection: 'row', gap: 10, justifyContent: 'flex-end', marginTop: 12 },
-  profileCancelButton: { alignItems: 'center', borderColor: '#A8C4E2', borderRadius: 12, borderWidth: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 16 },
+  profileCancelButton: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 16 },
   profileCancelText: { color: '#143A73', fontSize: 13, fontWeight: '700' },
-  profileSaveButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 12, justifyContent: 'center', minHeight: 44, paddingHorizontal: 18 },
+  profileSaveButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 12, elevation: 1, justifyContent: 'center', minHeight: 44, paddingHorizontal: 18 },
   profileSaveText: { color: '#FFF', fontSize: 13, fontWeight: '800' },
-  profileEditProfileButton: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 13, justifyContent: 'center', marginTop: 16, minHeight: 48, paddingHorizontal: 12 },
+  profileEditProfileButton: { alignItems: 'center', backgroundColor: '#EDF5FF', borderColor: '#D2E0EF', borderRadius: 12, borderWidth: 1, justifyContent: 'center', marginTop: 16, minHeight: 46, paddingHorizontal: 12 },
   profileEditProfileText: { color: '#143A73', fontSize: 14, fontWeight: '800' },
   profileShortcuts: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 20, borderWidth: 1, marginTop: 2, paddingHorizontal: 14 },
   profileShortcut: { alignItems: 'center', borderBottomColor: '#E7EEF7', borderBottomWidth: 1, flexDirection: 'row', minHeight: 56, paddingHorizontal: 4 },
   profileShortcutIcon: { alignItems: 'center', color: '#143A73', fontSize: 20, fontWeight: '700', textAlign: 'center', width: 32 },
   profileShortcutLabel: { color: '#1B2B40', flex: 1, fontSize: 14, fontWeight: '600', marginLeft: 10 },
   profileShortcutArrow: { color: '#536A86', fontSize: 14, fontWeight: '700' },
-  profileSignOutButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#F0D8D8', borderRadius: 15, borderWidth: 1, justifyContent: 'center', marginBottom: 8, marginTop: 20, minHeight: 54 },
+  profileSignOutButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#F0D8D8', borderRadius: 13, borderWidth: 1, justifyContent: 'center', marginBottom: 8, marginTop: 20, minHeight: 50 },
   profileSignOutText: { color: '#B14C4C', fontSize: 15, fontWeight: '800' },
-  profileDeleteAccountButton: { alignItems: 'center', backgroundColor: '#FFF6F6', borderColor: '#E8BABA', borderRadius: 15, borderWidth: 1, justifyContent: 'center', marginBottom: 18, minHeight: 54 },
+  profileDeleteAccountButton: { alignItems: 'center', backgroundColor: '#FFF7F6', borderColor: '#E8C7C4', borderRadius: 13, borderWidth: 1, justifyContent: 'center', marginBottom: 18, minHeight: 50 },
   profileDeleteAccountText: { color: '#9F3030', fontSize: 15, fontWeight: '800' },
   accountDeleteModalOverlay: { alignItems: 'center', backgroundColor: 'rgba(12, 28, 48, 0.6)', flex: 1, justifyContent: 'center', padding: 22 },
   accountDeleteModalCard: { backgroundColor: '#FFF', borderRadius: 20, maxWidth: 480, padding: 22, width: '100%' },
   accountDeleteModalTitle: { color: '#143A73', fontSize: 21, fontWeight: '800' },
   accountDeleteModalCopy: { color: '#536A86', fontSize: 14, lineHeight: 21, marginTop: 10 },
-  accountDeleteConfirmButton: { alignItems: 'center', backgroundColor: '#A63131', borderRadius: 13, justifyContent: 'center', marginTop: 18, minHeight: 50, paddingHorizontal: 14 },
+  accountDeleteConfirmButton: { alignItems: 'center', backgroundColor: '#A63131', borderRadius: 12, elevation: 1, justifyContent: 'center', marginTop: 18, minHeight: 48, paddingHorizontal: 14 },
   accountDeleteConfirmText: { color: '#FFF', fontSize: 14, fontWeight: '800' },
   accountDeleteCancelButton: { alignItems: 'center', justifyContent: 'center', marginTop: 12, minHeight: 44 },
   accountDeleteCancelText: { color: '#143A73', fontSize: 14, fontWeight: '700' },
@@ -11798,7 +11861,7 @@ const styles = StyleSheet.create({
   profileAction: { marginTop: 12 },
   profileActionText: { color: '#143A73', fontSize: 13, fontWeight: '700' },
   deliveryHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 32, marginTop: 16 },
-  deliveryProfileButton: { alignItems: 'center', borderColor: '#BFD2E9', borderRadius: 22, borderWidth: 1.5, height: 44, justifyContent: 'center', width: 44 },
+  deliveryProfileButton: { alignItems: 'center', backgroundColor: '#FFFFFF', borderColor: '#D6E4F2', borderRadius: 13, borderWidth: 1, elevation: 1, height: 44, justifyContent: 'center', width: 44 },
   deliveryProfileIcon: { color: '#143A73', fontSize: 23, lineHeight: 28 },
   deliveryEyebrow: { color: '#6B7F99', fontSize: 13, fontWeight: '600', letterSpacing: 0.3 },
   deliveryHeroTitle: { color: '#143A73', fontSize: 38, fontWeight: '800', letterSpacing: -1.2, marginTop: 14 },
@@ -11848,7 +11911,7 @@ const styles = StyleSheet.create({
   deliveryCheckCard: { backgroundColor: '#EAF3FF', borderRadius: 16, marginTop: 20, padding: 16 },
   deliveryCheckTitle: { color: '#1B2B40', fontSize: 15, fontWeight: '800' },
   deliveryProofImage: { backgroundColor: '#D6E4F2', borderRadius: 14, height: 220, marginTop: 12, width: '100%' },
-  deliveryPrimaryButton: { alignItems: 'center', backgroundColor: '#143A73', borderRadius: 15, justifyContent: 'center', marginTop: 16, minHeight: 58, paddingHorizontal: 12 },
+  deliveryPrimaryButton: { alignItems: 'center', backgroundColor: '#143A73', borderRadius: 14, elevation: 2, justifyContent: 'center', marginTop: 16, minHeight: 54, paddingHorizontal: 12, shadowColor: '#143A73', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
   deliveryPrimaryButtonContent: { alignItems: 'center', flexDirection: 'row', gap: 8 },
   deliveryPrimaryButtonText: { color: '#FFF', fontSize: 16, fontWeight: '800', textAlign: 'center' },
   deliveryHint: { color: '#6B7F99', fontSize: 13, lineHeight: 20, marginTop: 14 },
@@ -11861,7 +11924,7 @@ const styles = StyleSheet.create({
   remittanceTitle: { color: '#143A73', fontSize: 13, fontWeight: '800' },
   remittanceHint: { color: '#536A86', fontSize: 12, lineHeight: 18, marginTop: 6 },
   remittanceStatus: { color: '#536A86', fontSize: 12, lineHeight: 18, marginTop: 6 },
-  deliveryRemitButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 11, justifyContent: 'center', marginTop: 8, minHeight: 44, paddingHorizontal: 10 },
+  deliveryRemitButton: { alignItems: 'center', backgroundColor: '#0F6B46', borderRadius: 11, elevation: 1, justifyContent: 'center', marginTop: 8, minHeight: 44, paddingHorizontal: 10 },
   deliveryTabBar: { alignItems: 'center', backgroundColor: '#143A73', flexDirection: 'row', justifyContent: 'space-around', paddingBottom: Platform.OS === 'ios' ? 8 : 10, paddingHorizontal: 12, paddingTop: 12 },
   deliveryTab: { alignItems: 'center', flex: 1, minHeight: 48, justifyContent: 'center' },
   deliveryTabIcon: { color: '#FFF', fontSize: 22, height: 25 },
