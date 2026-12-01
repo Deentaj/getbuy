@@ -58,10 +58,6 @@ type StoreRequest = {
   storefront_photo_url?: string;
   seller_id_url?: string;
 };
-type StoreMonnifySubaccount = {
-  store_id: string;
-  sub_account_code: string;
-};
 type SupportIssue = {
   id: string;
   order_id: string;
@@ -309,8 +305,6 @@ export default function AdminApp() {
   const [riderFilter, setRiderFilter] = useState<RiderFilter>('all');
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [storeRequests, setStoreRequests] = useState<StoreRequest[]>([]);
-  const [storeSubaccounts, setStoreSubaccounts] = useState<Record<string, string>>({});
-  const [storeSubaccountDrafts, setStoreSubaccountDrafts] = useState<Record<string, string>>({});
   const [riderRequests, setRiderRequests] = useState<RiderRequest[]>([]);
   const [finance, setFinance] = useState<FinanceData>({ collection_account: null, payouts: [], remittances: [] });
   const [supportIssues, setSupportIssues] = useState<SupportIssue[]>([]);
@@ -367,8 +361,6 @@ export default function AdminApp() {
       setSearch('');
       setSnapshot(null);
       setStoreRequests([]);
-      setStoreSubaccounts({});
-      setStoreSubaccountDrafts({});
       setRiderRequests([]);
       setFinance({ collection_account: null, payouts: [], remittances: [] });
       setSupportIssues([]);
@@ -461,7 +453,6 @@ export default function AdminApp() {
       const [
         { data: snapshotData, error: snapshotError },
         { data: storeData, error: storeError },
-        { data: storeSubaccountData, error: storeSubaccountError },
         { data: riderData, error: riderError },
         { data: financeData, error: financeError },
         { data: issueData, error: issueError },
@@ -477,9 +468,6 @@ export default function AdminApp() {
             ? supabase.rpc('get_admin_accounts_snapshot')
             : Promise.resolve({ data: null, error: null }),
         canManageAccounts ? supabase.rpc('get_store_verification_queue') : Promise.resolve({ data: null, error: null }),
-        isSuperAdmin
-          ? supabase.from('store_monnify_subaccounts').select('store_id, sub_account_code')
-          : Promise.resolve({ data: null, error: null }),
         canManageAccounts ? supabase.rpc('get_rider_verification_queue') : Promise.resolve({ data: null, error: null }),
         canHandleFinance ? supabase.rpc('get_admin_finance_dashboard') : Promise.resolve({ data: null, error: null }),
         canHandleSupport ? supabase.from('order_issues')
@@ -499,7 +487,6 @@ export default function AdminApp() {
       ]);
       if (snapshotError) throw snapshotError;
       if (storeError) throw storeError;
-      if (storeSubaccountError) throw storeSubaccountError;
       if (riderError) throw riderError;
       if (financeError) throw financeError;
       if (issueError) throw issueError;
@@ -552,10 +539,6 @@ export default function AdminApp() {
       ]);
       setSnapshot(snapshotData ? snapshotData as Snapshot : null);
       setStoreRequests(signedStores);
-      const storeCodes = Object.fromEntries(((storeSubaccountData || []) as StoreMonnifySubaccount[])
-        .map((row) => [row.store_id, row.sub_account_code]));
-      setStoreSubaccounts(storeCodes);
-      setStoreSubaccountDrafts(storeCodes);
       setRiderRequests(signedRiders);
       setFinance((financeData || { collection_account: null, payouts: [], remittances: [] }) as FinanceData);
       setSupportIssues(((issueData || []) as SupportIssue[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
@@ -892,30 +875,6 @@ export default function AdminApp() {
     }
   };
 
-  const saveStoreSubaccount = async (storeId: string) => {
-    setBusyId(storeId);
-    setError('');
-    try {
-      const code = (storeSubaccountDrafts[storeId] || '').trim();
-      const { error: saveError } = await supabase.rpc('admin_set_store_monnify_subaccount', {
-        p_store_id: storeId,
-        p_sub_account_code: code || null,
-      });
-      if (saveError) throw saveError;
-      setStoreSubaccounts((current) => {
-        const next = { ...current };
-        if (code) next[storeId] = code;
-        else delete next[storeId];
-        return next;
-      });
-      setStoreSubaccountDrafts((current) => ({ ...current, [storeId]: code }));
-    } catch (saveError: unknown) {
-      setError(messageOf(saveError));
-    } finally {
-      setBusyId('');
-    }
-  };
-
   const reviewRemittance = async (id: string, approved: boolean) => {
     setBusyId(id);
     setError('');
@@ -1216,12 +1175,11 @@ export default function AdminApp() {
                 {storeRequests.length === 0 ? <Empty>No store requests are waiting for review.</Empty> : null}
               </section>
               <section className="panel">
-                <div className="section-heading"><div><h2>All stores</h2><p>{filtered.stores.length} shown · latest 100.{adminRole === 'super_admin' ? ' Configure verified Monnify subaccount codes for seller payment splits.' : ''}</p></div></div>
-                <div className="table-wrap"><table><thead><tr><th>STORE</th><th>OWNER</th><th>AREA</th><th>PRODUCTS</th><th>VERIFICATION</th>{adminRole === 'super_admin' ? <th>MONNIFY SUBACCOUNT</th> : null}</tr></thead><tbody>
+                <div className="section-heading"><div><h2>All stores</h2><p>{filtered.stores.length} shown · latest 100.</p></div></div>
+                <div className="table-wrap"><table><thead><tr><th>STORE</th><th>OWNER</th><th>AREA</th><th>PRODUCTS</th><th>VERIFICATION</th></tr></thead><tbody>
                   {filtered.stores.map((row) => (
                     <tr key={row.id}>
                       <td><b>{row.name}</b><small>{row.category}</small></td><td>{row.owner_name}</td><td>{row.market_area || '—'}</td><td>{row.product_count}</td><td><Status value={row.verification_status} /></td>
-                      {adminRole === 'super_admin' ? <td><div className="payout-transfer-row"><input aria-label={`Monnify subaccount code for ${row.name}`} onChange={(event) => setStoreSubaccountDrafts((current) => ({ ...current, [row.id]: event.target.value }))} placeholder="MFY_SUB_…" value={storeSubaccountDrafts[row.id] || ''} /><button className="table-action" disabled={busyId === row.id || (storeSubaccountDrafts[row.id] || '').trim() === (storeSubaccounts[row.id] || '')} onClick={() => void saveStoreSubaccount(row.id)}>{busyId === row.id ? 'Saving…' : 'Save'}</button></div></td> : null}
                     </tr>
                   ))}
                 </tbody></table>{filtered.stores.length === 0 ? <Empty>No matching stores.</Empty> : null}</div>

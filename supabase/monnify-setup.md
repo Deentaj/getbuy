@@ -1,27 +1,27 @@
-# Monnify sandbox setup
+# Monnify setup
 
-The app's Monnify checkout is sandbox-only. It does not accept live credentials or switch to live mode. Keep the API key, secret key, and contract code in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
+GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox; setting the Edge Function secret `MONNIFY_ENVIRONMENT` to `production` switches checkout and verification to Monnify's live API. Production payments can charge real money, so validate the full flow in sandbox before switching. Keep all Monnify credentials in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
 
-1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql` and `20261119120000_monnify_store_split_payments.sql`.
-2. Set these secrets for the linked Supabase project using values from the Monnify sandbox:
+1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, and `20261129100000_manual_monnify_seller_payouts.sql`.
+2. Set these secrets for the linked Supabase project using credentials and a contract code from the same Monnify environment:
 
    ```text
+   MONNIFY_ENVIRONMENT=sandbox
    MONNIFY_API_KEY
    MONNIFY_SECRET_KEY
    MONNIFY_CONTRACT_CODE
    ```
 
-   Use the Supabase Dashboard's Edge Function secrets settings or `supabase secrets set` in a private terminal. Do not send the values in chat.
-3. Create a Monnify sandbox subaccount for each seller store that can receive split payments. In the GetBuy admin panel, open **All stores**, paste each Monnify subaccount code into that store's **Monnify subaccount** field, and save it. GetBuy does not create the Monnify subaccounts; checkout cannot start for an order if any store in it has no configured code.
-4. Deploy `monnify-payment` and `monnify-webhook`.
+   For live checkout, change `MONNIFY_ENVIRONMENT` to `production` and use the live API key, secret key, and contract code. Use the Supabase Dashboard's Edge Function secrets settings or `supabase secrets set` in a private terminal. Do not send the values in chat.
+3. Deploy `monnify-payment` and `monnify-webhook`.
    The checkout callback adapts to Expo Go's current development URL and to the `getbuy` scheme in installed builds. Redeploy both functions whenever these callback handlers change.
-5. Configure the Monnify sandbox webhook URL as:
+4. In the matching Monnify environment, configure this webhook URL:
 
    ```text
    https://<project-ref>.supabase.co/functions/v1/monnify-webhook
    ```
 
-Checkout and payment verification both query Monnify's sandbox API. Webhook payloads are only treated as prompts to independently verify transaction status, reference, currency, and amount with Monnify.
+Checkout and payment verification use the configured Monnify environment. Payments settle to GetBuy's main Monnify account; seller payouts are sent and recorded manually through the admin portal after order completion. Existing subaccount configuration and split records are retained for historical records but are no longer used for new payments. Webhook payloads are only treated as prompts to independently verify transaction status, reference, currency, and amount with Monnify.
 
 ## In-app payment simulator
 
@@ -31,7 +31,7 @@ To enable it:
 
 1. Apply `20261107020000_payment_simulator.sql` to the Supabase project.
 2. Deploy the `payment-simulator` Edge Function.
-3. Set the Edge Function secret `PAYMENT_SIMULATOR_ENABLED` to `true`. Keep `MONNIFY_ENVIRONMENT` unset or set it to `sandbox`; the simulator refuses to run in any other environment.
+3. Set the Edge Function secret `PAYMENT_SIMULATOR_ENABLED` to `true`. Keep `MONNIFY_ENVIRONMENT` unset or set it to `sandbox`; the simulator refuses to run in production.
 4. Restart the local Expo development server. The simulator option is hidden from production builds.
 
 The server-side flag is required even in development. Do not enable the simulator for a production project.

@@ -5306,10 +5306,6 @@ function AppContent() {
 
   const confirmOrder = async () => {
     setAuthError('');
-    if (promoDiscount > 0) {
-      setAuthError('Remove the promo discount before placing a seller-split order.');
-      return;
-    }
     if (!location.trim()) {
       setAuthError('Enter your delivery address before placing the order.');
       return;
@@ -5355,7 +5351,7 @@ function AppContent() {
             delivery_address: location.trim(),
             cart_items: cartItems,
             delivery_slot: deliverySlot,
-            promo_code: null,
+            promo_code: promoDiscount > 0 ? promoCode.trim() : null,
             delivery_date: deliveryDate,
             loyalty_points: 0,
           },
@@ -5372,7 +5368,7 @@ function AppContent() {
             return_url: getMonnifyReturnUrl(),
             payment_method: paymentMethod,
             delivery_slot: deliverySlot,
-            promo_code: null,
+            promo_code: promoDiscount > 0 ? promoCode.trim() : null,
             delivery_date: deliveryDate,
             loyalty_points: 0,
           },
@@ -9888,7 +9884,7 @@ function AppContent() {
             ) : (
               <View style={styles.paymentSetupNotice}>
                 <Ionicons color="#8A5A10" name="information-circle-outline" size={20} />
-                <Text style={styles.paymentSetupNoticeText}>After payment, Monnify splits each store’s item proceeds to its configured subaccount. Refunds after payment may require manual recovery from sellers through GetBuy support.</Text>
+                <Text style={styles.paymentSetupNoticeText}>Payments go to GetBuy’s Monnify account. Seller payouts are sent manually after the buyer confirms receipt; refunds may also require manual processing.</Text>
               </View>
             )}
             {!location.trim() ? <Text style={styles.formHint}>Add a delivery address to prepare your order.</Text> : null}
