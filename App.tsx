@@ -16,6 +16,7 @@ import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from './legal/terms';
 import { decodeAndValidateImage } from './supabase/functions/_shared/image-validation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  ActivityIndicator,
   Animated,
   Image,
   Linking,
@@ -1259,6 +1260,7 @@ function AppContent() {
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmNewPassword, setShowConfirmNewPassword] = useState(false);
   const [isSubmittingRecovery, setIsSubmittingRecovery] = useState(false);
+  const [isSendingRecoveryCode, setIsSendingRecoveryCode] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState('');
   const [recoveryError, setRecoveryError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -1435,6 +1437,7 @@ function AppContent() {
   const [accountDeletionMessage, setAccountDeletionMessage] = useState('');
   const passwordShake = useRef(new Animated.Value(0)).current;
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+  const [isSendingSignupCode, setIsSendingSignupCode] = useState(false);
   const [isSubmittingNin, setIsSubmittingNin] = useState(false);
   const [pendingNinNextScreen, setPendingNinNextScreen] = useState<Screen>('sellerDashboard');
   const [ninVerificationStatus, setNinVerificationStatus] = useState<'unverified' | 'pending' | 'verified' | 'failed'>('unverified');
@@ -4546,7 +4549,7 @@ function AppContent() {
       setAuthError('Email verification requires Supabase configuration.');
       return;
     }
-    setIsSubmittingAuth(true);
+    setIsSendingSignupCode(true);
     setAuthError('');
     setSignupNotice('');
     try {
@@ -4559,7 +4562,7 @@ function AppContent() {
     } catch (error: unknown) {
       setAuthError(getErrorMessage(error, 'Unable to resend the verification code.'));
     } finally {
-      setIsSubmittingAuth(false);
+      setIsSendingSignupCode(false);
     }
   };
 
@@ -5207,7 +5210,7 @@ function AppContent() {
     }
     setRecoveryError('');
     setRecoveryNotice('');
-    setIsSubmittingRecovery(true);
+    setIsSendingRecoveryCode(true);
     try {
       const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
       if (error) throw error;
@@ -5217,7 +5220,7 @@ function AppContent() {
     } catch (error: unknown) {
       setRecoveryError(getErrorMessage(error, 'Unable to send a password reset email.'));
     } finally {
-      setIsSubmittingRecovery(false);
+      setIsSendingRecoveryCode(false);
     }
   };
 
@@ -8123,6 +8126,7 @@ function AppContent() {
         </Pressable>
         <PrimaryButton
           label={isSubmittingAuth ? 'Creating account...' : role === 'buyer' ? 'Create buyer account' : 'Create account'}
+          loading={isSubmittingAuth}
           disabled={isSubmittingAuth || !hasAcceptedTerms || !firstName.trim() || !surname.trim() || password.length < 8 || !email.trim() || signupPhone.replace(/\D/g, '').length < 10 || !confirmPassword || password !== confirmPassword}
           onPress={createAccount}
         />
@@ -8179,16 +8183,20 @@ function AppContent() {
           <Text style={styles.recoveryResendText}>Didn’t receive a code?</Text>
           <Pressable
             accessibilityRole="button"
-            disabled={isSubmittingAuth}
+            disabled={isSubmittingAuth || isSendingSignupCode}
             onPress={() => void resendSignupCode()}
           >
-            <Text style={styles.recoveryResendLink}>{isSubmittingAuth ? 'Sending…' : 'Resend code'}</Text>
+            <View style={styles.resendAction}>
+              {isSendingSignupCode ? <ActivityIndicator color="#143A73" size="small" /> : null}
+              <Text style={styles.recoveryResendLink}>{isSendingSignupCode ? 'Sending…' : 'Resend code'}</Text>
+            </View>
           </Pressable>
         </View>
-        {signupNotice ? <Text style={styles.dashboardNotice}>{signupNotice}</Text> : null}
+        {signupNotice ? <CodeSentNotice message={signupNotice} /> : null}
         {authError ? <Text style={styles.authError}>{authError}</Text> : null}
         <PrimaryButton
           label={isSubmittingAuth ? 'Verifying…' : 'Verify email'}
+          loading={isSubmittingAuth}
           disabled={isSubmittingAuth || !isValidEmailOtp(signupCode)}
           onPress={() => void verifySignupCode()}
         />
@@ -8214,8 +8222,9 @@ function AppContent() {
         />
         {recoveryError ? <Text style={styles.authError}>{recoveryError}</Text> : null}
         <PrimaryButton
-          label={isSubmittingRecovery ? 'Sending code…' : 'Continue'}
-          disabled={isSubmittingRecovery || !email.trim()}
+          label={isSendingRecoveryCode ? 'Sending code…' : 'Continue'}
+          loading={isSendingRecoveryCode}
+          disabled={isSendingRecoveryCode || !email.trim()}
           onPress={() => void resetPassword()}
         />
       </FormShell>
@@ -8250,16 +8259,20 @@ function AppContent() {
           <Text style={styles.recoveryResendText}>Didn’t receive a code?</Text>
           <Pressable
             accessibilityRole="button"
-            disabled={isSubmittingRecovery}
+            disabled={isSubmittingRecovery || isSendingRecoveryCode}
             onPress={() => void resetPassword()}
           >
-            <Text style={styles.recoveryResendLink}>Resend code</Text>
+            <View style={styles.resendAction}>
+              {isSendingRecoveryCode ? <ActivityIndicator color="#143A73" size="small" /> : null}
+              <Text style={styles.recoveryResendLink}>{isSendingRecoveryCode ? 'Sending…' : 'Resend code'}</Text>
+            </View>
           </Pressable>
         </View>
-        {recoveryNotice ? <Text style={styles.dashboardNotice}>{recoveryNotice}</Text> : null}
+        {recoveryNotice ? <CodeSentNotice message={recoveryNotice} /> : null}
         {recoveryError ? <Text style={styles.authError}>{recoveryError}</Text> : null}
         <PrimaryButton
           label={isSubmittingRecovery ? 'Verifying…' : 'Continue'}
+          loading={isSubmittingRecovery}
           disabled={isSubmittingRecovery || !isValidEmailOtp(recoveryCode)}
           onPress={() => void verifyRecoveryCode()}
         />
@@ -8451,6 +8464,7 @@ function AppContent() {
         </Pressable>
         <PrimaryButton
           label={isSubmittingAuth ? 'Signing in...' : 'Sign in'}
+          loading={isSubmittingAuth}
           disabled={isSubmittingAuth || !email.trim() || !password}
           onPress={signIn}
         />
@@ -10656,12 +10670,55 @@ function BackButton({ onPress }: { onPress: () => void }) {
   return <Pressable accessibilityLabel="Go back" accessibilityRole="button" onPress={onPress} style={styles.backButton}><Ionicons color="#1D4E89" name="arrow-back" size={25} /></Pressable>;
 }
 
+function CodeSentNotice({ message }: { message: string }) {
+  const entrance = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    entrance.setValue(0);
+    const animation = Animated.spring(entrance, {
+      toValue: 1,
+      useNativeDriver: true,
+      speed: 18,
+      bounciness: 7,
+    });
+    animation.start();
+    return () => animation.stop();
+  }, [entrance, message]);
+
+  return (
+    <Animated.View
+      accessibilityLiveRegion="polite"
+      style={[
+        styles.codeSentCard,
+        {
+          opacity: entrance,
+          transform: [{ scale: entrance.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }],
+        },
+      ]}
+    >
+      <Ionicons color="#368544" name="checkmark-circle" size={25} />
+      <Text style={styles.codeSentText}>{message}</Text>
+    </Animated.View>
+  );
+}
+
 function RoleCard({ icon, title, description, selected, onPress }: { icon: string; title: string; description: string; selected: boolean; onPress: () => void }) {
   return <Pressable accessibilityRole="button" accessibilityState={{ selected }} onPress={onPress} style={({ pressed }) => [styles.roleCard, selected && styles.selectedCard, pressed && styles.pressedCard]}><View style={styles.iconCircle}><Text style={styles.iconText}>{icon}</Text></View><View style={styles.roleCopy}><Text style={styles.roleTitle}>{title}</Text><Text style={styles.roleDescription}>{description}</Text></View><View style={[styles.radio, selected && styles.radioSelected]}>{selected && <View style={styles.radioDot} />}</View></Pressable>;
 }
 
-function PrimaryButton({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress} style={({ pressed }) => [styles.primaryButton, disabled && styles.disabledButton, pressed && !disabled && styles.pressedButton]}><Text style={styles.primaryText}>{label}</Text></Pressable>;
+function PrimaryButton({ label, onPress, disabled = false, loading = false }: { label: string; onPress: () => void; disabled?: boolean; loading?: boolean }) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={{ busy: loading, disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [styles.primaryButton, disabled && styles.disabledButton, pressed && !disabled && styles.pressedButton]}
+    >
+      {loading ? <ActivityIndicator color="#FFF" size="small" style={styles.primaryButtonSpinner} /> : null}
+      <Text style={styles.primaryText}>{label}</Text>
+    </Pressable>
+  );
 }
 
 function SecondaryButton({ label, onPress, disabled = false }: { label: string; onPress: () => void; disabled?: boolean }) {
@@ -10800,6 +10857,7 @@ const styles = StyleSheet.create({
   primaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 18, flexDirection: 'row', height: 62, justifyContent: 'center', marginTop: 18 },
   disabledButton: { backgroundColor: '#A8C4E2' },
   pressedButton: { opacity: 0.8 },
+  primaryButtonSpinner: { marginRight: 10 },
   primaryText: { color: '#FFF', fontSize: 22, fontWeight: '800', letterSpacing: -0.5 },
   arrow: { color: '#D5F0FF', fontSize: 22, marginLeft: 10 },
   secondaryButton: { alignItems: 'center', borderColor: '#A8C4E2', borderRadius: 14, borderWidth: 1, height: 56, justifyContent: 'center', marginTop: 12 },
@@ -10829,6 +10887,7 @@ const styles = StyleSheet.create({
   accountDescription: { color: '#466A8B', fontSize: 18, lineHeight: 28, marginTop: 10 },
   recoveryCodeInput: { borderBottomColor: '#1D4E89', borderBottomWidth: 2, color: '#143A73', fontSize: 29, fontWeight: '700', letterSpacing: 14, marginBottom: 34, marginTop: 16, minHeight: 62, paddingHorizontal: 10, textAlign: 'center' },
   recoveryResendRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 30, marginTop: 2 },
+  resendAction: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   recoveryResendText: { color: '#536A86', fontSize: 16 },
   recoveryResendLink: { color: '#143A73', fontSize: 16, fontWeight: '700', marginLeft: 5, textDecorationLine: 'underline' },
   recoveryPasswordInputWrap: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#D9D4C7', borderRadius: 14, borderWidth: 1, flexDirection: 'row', height: 58, marginBottom: 20, paddingLeft: 16, paddingRight: 10 },
@@ -10838,6 +10897,8 @@ const styles = StyleSheet.create({
   recoveryPasswordHint: { color: '#7D91A8', fontSize: 13, marginBottom: 18, marginTop: -12 },
   recoverySuccessCard: { alignItems: 'center', backgroundColor: '#4CA653', borderRadius: 16, flexDirection: 'row', gap: 12, marginTop: 25, paddingHorizontal: 18, paddingVertical: 20 },
   recoverySuccessText: { color: '#FFF', flex: 1, fontSize: 16, fontWeight: '700', lineHeight: 22 },
+  codeSentCard: { alignItems: 'center', backgroundColor: '#E8F5E9', borderColor: '#C6E4CA', borderRadius: 16, borderWidth: 1, flexDirection: 'row', gap: 12, marginTop: 18, paddingHorizontal: 16, paddingVertical: 14 },
+  codeSentText: { color: '#276533', flex: 1, fontSize: 14, fontWeight: '700', lineHeight: 20 },
   changeRolePill: { alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 24, marginBottom: 34, marginTop: 24, paddingHorizontal: 18, paddingVertical: 11 },
   changeRoleText: { color: '#143A73', fontSize: 13, fontWeight: '800', letterSpacing: 0.2 },
   showPassword: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', marginBottom: 18, marginTop: -4, paddingVertical: 7 },
