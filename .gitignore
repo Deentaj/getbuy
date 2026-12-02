@@ -45,3 +45,5 @@ yarn-error.*
 
 # Local Supabase CLI state
 supabase/.temp/
+
+.vercel
