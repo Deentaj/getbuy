@@ -8,6 +8,7 @@ import {
   getMonnifyOrder,
   verifyMonnifyPayment,
 } from '../_shared/monnify.ts';
+import { calculateAndSaveOrderDeliveryFees } from '../_shared/delivery-routing.ts';
 import { parseMonnifyReturnTarget } from '../_shared/monnify-return.ts';
 
 const corsHeaders = {
@@ -204,6 +205,15 @@ Deno.serve(async (request) => {
       });
       if (orderError) throw orderError;
       if (typeof orderId !== 'string' || !orderId) throw new Error('GetBuy could not create the order.');
+      try {
+        const routesApiKey = Deno.env.get('GOOGLE_MAPS_ROUTES_API_KEY');
+        if (!routesApiKey) throw new Error('Road-route pricing is not configured. Please try again later.');
+        await calculateAndSaveOrderDeliveryFees(admin, orderId, payload.delivery_address.trim(), routesApiKey);
+      } catch (routeError) {
+        const { error: cancelError } = await admin.rpc('admin_cancel_unpaid_monnify_order', { p_order_id: orderId });
+        if (cancelError) console.error('Unable to release stock after delivery route calculation failed.', cancelError);
+        throw routeError;
+      }
       return respond({ order_id: orderId, awaiting_delivery_fees: true });
     }
 

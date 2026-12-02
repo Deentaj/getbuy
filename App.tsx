@@ -222,6 +222,10 @@ type PayoutHistoryItem = {
   paid_at: string | null;
   remittance_status: string;
 };
+type PayoutBank = {
+  code: string;
+  name: string;
+};
 type SellerPayoutSummary = {
   awaiting_reconciliation: number;
   ready_for_payout: number;
@@ -232,6 +236,7 @@ type RiderPayoutSummary = {
   awaiting_reconciliation: number;
   ready_for_payout: number;
   paid_to_date: number;
+  transfer_processing: number;
 };
 type RiderLocation = {
   latitude: number;
@@ -1165,14 +1170,6 @@ function getCartCount(lines: CartLine[]) {
   return lines.length;
 }
 
-function isKubwaDeliveryAddress(address: string) {
-  return address.toLowerCase().includes('kubwa');
-}
-
-function getDeliveryFee(address: string) {
-  return isKubwaDeliveryAddress(address) ? 1000 : 2000;
-}
-
 function getDeliveryWindowLabel(slot: string) {
   if (slot === 'morning') return '8am–12pm';
   if (slot === 'afternoon') return '12pm–4pm';
@@ -1401,6 +1398,11 @@ function AppContent() {
   const [deliveryProofDrafts, setDeliveryProofDrafts] = useState<Record<string, DeliveryProofDraft>>({});
   const [submittingDeliveryProofId, setSubmittingDeliveryProofId] = useState('');
   const [payoutBankName, setPayoutBankName] = useState('');
+  const [payoutBankCode, setPayoutBankCode] = useState('');
+  const [payoutBanks, setPayoutBanks] = useState<PayoutBank[]>([]);
+  const [payoutBankSearch, setPayoutBankSearch] = useState('');
+  const [isPayoutBankPickerVisible, setIsPayoutBankPickerVisible] = useState(false);
+  const [isLoadingPayoutBanks, setIsLoadingPayoutBanks] = useState(false);
   const [payoutAccountName, setPayoutAccountName] = useState('');
   const [payoutAccountNumber, setPayoutAccountNumber] = useState('');
   const [isSavingPayoutAccount, setIsSavingPayoutAccount] = useState(false);
@@ -3375,7 +3377,14 @@ function AppContent() {
         awaiting_reconciliation: Number(payoutSummary.awaiting_reconciliation),
         ready_for_payout: Number(payoutSummary.ready_for_payout),
         paid_to_date: Number(payoutSummary.paid_to_date),
-      } : { earned_today: 0, awaiting_reconciliation: 0, ready_for_payout: 0, paid_to_date: 0 });
+        transfer_processing: Number(payoutSummary.transfer_processing),
+      } : {
+        earned_today: 0,
+        awaiting_reconciliation: 0,
+        ready_for_payout: 0,
+        paid_to_date: 0,
+        transfer_processing: 0,
+      });
     };
     loadDeliveryDashboard().catch((error: unknown) => {
       if (active) setDashboardNotice(getErrorMessage(error, 'Unable to load delivery jobs.'));
@@ -3388,7 +3397,7 @@ function AppContent() {
     let active = true;
     const loadPayoutAccount = async () => {
       const [accountResult, historyResult] = await Promise.all([
-        supabase.rpc('get_my_payout_account'),
+        supabase.rpc('get_my_payout_account_details'),
         supabase.rpc('get_my_payout_history'),
       ]);
       if (accountResult.error) throw accountResult.error;
@@ -3396,6 +3405,7 @@ function AppContent() {
       if (!active) return;
       const account = accountResult.data?.[0];
       setPayoutBankName(account?.bank_name || '');
+      setPayoutBankCode(account?.bank_code || '');
       setPayoutAccountName(account?.account_name || '');
       setPayoutAccountNumber(account?.account_number || '');
       setPayoutHistory(((historyResult.data || []) as PayoutHistoryItem[]).map((item) => ({
@@ -3552,6 +3562,7 @@ function AppContent() {
     setSurname('');
     setPayoutHistory([]);
     setPayoutBankName('');
+    setPayoutBankCode('');
     setPayoutAccountName('');
     setPayoutAccountNumber('');
     setCollectionAccount(null);
@@ -5491,7 +5502,7 @@ function AppContent() {
         setOrders((current) => current.map((item) => item.dbId === order.dbId
           ? { ...approvedOrder, paymentSimulated: true }
           : item));
-        setPaymentCheckMessage('Your fixed delivery fees are confirmed. Choose a simulated payment result below. No money will move.');
+        setPaymentCheckMessage('Your road-route delivery fees are confirmed. Choose a simulated payment result below. No money will move.');
         setScreen('tracking');
         return;
       }
@@ -5548,7 +5559,30 @@ function AppContent() {
       const updatedOrder = { ...order, buyerConfirmedAt: confirmedAt };
       setSelectedOrder(updatedOrder);
       setOrders((current) => current.map((item) => item.id === order.id ? updatedOrder : item));
-      notify('Receipt confirmed. Seller and rider payouts are now eligible.');
+      if (order.paymentMethod === 'monnify' && !order.paymentSimulated) {
+        try {
+          const { data, error: payoutError } = await supabase.functions.invoke('monnify-rider-payout', {
+            body: { action: 'process_order', order_id: order.dbId },
+          });
+          if (payoutError) throw payoutError;
+          const statuses = (data?.transfers || []).map((transfer: { status?: string }) => transfer.status);
+          if (statuses.length === 0 || statuses.includes('failed')
+            || statuses.some((status: string | undefined) => !['paid', 'processing'].includes(status || ''))) {
+            notify('Receipt confirmed. A rider transfer needs finance review.');
+          } else if (statuses.includes('processing')) {
+            notify('Receipt confirmed. Monnify is processing the rider transfer.');
+          } else if (statuses.every((status: string) => status === 'paid')) {
+            notify('Receipt confirmed. Rider payout sent through Monnify.');
+          }
+        } catch (payoutError: unknown) {
+          console.error('Buyer receipt was confirmed, but the Monnify rider payout could not start.', payoutError);
+          notify('Receipt confirmed. Rider payout could not start yet and needs finance review.');
+        }
+      } else if (order.paymentSimulated) {
+        notify('Receipt confirmed. Test orders do not generate rider payouts.');
+      } else {
+        notify('Receipt confirmed. Rider payout is now eligible after the cash remittance is confirmed.');
+      }
     } catch (error: unknown) {
       setAuthError(getErrorMessage(error, 'Unable to confirm order receipt.'));
     } finally {
@@ -6213,8 +6247,9 @@ function AppContent() {
     setAuthError('');
     setIsSavingPayoutAccount(true);
     try {
-      const { error } = await supabase.rpc('save_my_payout_account', {
+      const { error } = await supabase.rpc('save_my_payout_account_with_code', {
         p_bank_name: payoutBankName,
+        p_bank_code: payoutBankCode,
         p_account_name: payoutAccountName,
         p_account_number: payoutAccountNumber,
       });
@@ -6224,6 +6259,30 @@ function AppContent() {
       setAuthError(getErrorMessage(error, 'Unable to save payout bank details.'));
     } finally {
       setIsSavingPayoutAccount(false);
+    }
+  };
+
+  const openPayoutBankPicker = async () => {
+    setIsLoadingPayoutBanks(true);
+    setAuthError('');
+    try {
+      const { data, error } = await supabase.functions.invoke('monnify-rider-payout', {
+        body: { action: 'banks' },
+      });
+      if (error) throw error;
+      if (!Array.isArray(data?.banks)
+        || data.banks.some((bank: unknown) => !bank || typeof bank !== 'object'
+          || !('code' in bank) || typeof bank.code !== 'string'
+          || !('name' in bank) || typeof bank.name !== 'string')) {
+        throw new Error('Monnify did not return a valid supported bank list.');
+      }
+      setPayoutBanks(data.banks);
+      setPayoutBankSearch('');
+      setIsPayoutBankPickerVisible(true);
+    } catch (error: unknown) {
+      setAuthError(await getFunctionErrorMessage(error, 'Unable to load Monnify banks. Try again later.'));
+    } finally {
+      setIsLoadingPayoutBanks(false);
     }
   };
 
@@ -6844,13 +6903,63 @@ function AppContent() {
         {role === 'seller' || role === 'delivery' ? (
           <View style={styles.payoutAccountCard}>
             <Text style={styles.profileSectionTitle}>Bank details for payouts</Text>
-            <Text style={styles.payoutAccountHint}>GetBuy pays manually after a completed order and confirms the rider’s cash remittance.</Text>
-            <Field label="Bank name" value={payoutBankName} onChangeText={setPayoutBankName} placeholder="e.g. Moniepoint" />
+            <Text style={styles.payoutAccountHint}>
+              {role === 'delivery'
+                ? 'Rider bank transfers are sent after the buyer confirms receipt and Monnify verifies payment.'
+                : 'Save your bank details for finance to use when processing seller payouts.'}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              disabled={isLoadingPayoutBanks}
+              onPress={() => void openPayoutBankPicker()}
+              style={styles.payoutBankPicker}
+            >
+              <Text style={styles.payoutBankPickerText}>{isLoadingPayoutBanks ? 'Loading Monnify banks…' : payoutBankName || 'Choose bank'}</Text>
+              <Text style={styles.payoutBankPickerCode}>{payoutBankCode ? `Monnify code ${payoutBankCode}` : 'Select your bank'}</Text>
+            </Pressable>
             <Field label="Account holder name" value={payoutAccountName} onChangeText={setPayoutAccountName} placeholder="Name on the bank account" />
             <Field label="10-digit account number" value={payoutAccountNumber} onChangeText={setPayoutAccountNumber} placeholder="0123456789" keyboardType="numeric" />
             <Pressable disabled={isSavingPayoutAccount} onPress={savePayoutAccount} style={[styles.profileSaveButton, isSavingPayoutAccount && styles.disabledButton]}>
               <Text style={styles.profileSaveText}>{isSavingPayoutAccount ? 'Saving…' : 'Save payout details'}</Text>
             </Pressable>
+            <Modal
+              visible={isPayoutBankPickerVisible}
+              transparent
+              animationType="fade"
+              onRequestClose={() => setIsPayoutBankPickerVisible(false)}
+            >
+              <View style={styles.payoutBankModalBackdrop}>
+                <View style={styles.payoutBankModalCard}>
+                  <Text style={styles.payoutBankModalTitle}>Choose your bank</Text>
+                  <TextInput
+                    value={payoutBankSearch}
+                    onChangeText={setPayoutBankSearch}
+                    placeholder="Search banks"
+                    placeholderTextColor="#8193A8"
+                    style={styles.payoutBankSearch}
+                  />
+                  <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 450 }}>
+                    {payoutBanks.filter((bank) => bank.name.toLowerCase().includes(payoutBankSearch.trim().toLowerCase())).map((bank) => (
+                      <Pressable
+                        key={bank.code}
+                        onPress={() => {
+                          setPayoutBankName(bank.name);
+                          setPayoutBankCode(bank.code);
+                          setIsPayoutBankPickerVisible(false);
+                        }}
+                        style={styles.payoutBankOption}
+                      >
+                        <Text style={styles.payoutBankOptionName}>{bank.name}</Text>
+                        <Text style={styles.payoutBankOptionCode}>{bank.code}</Text>
+                      </Pressable>
+                    ))}
+                  </ScrollView>
+                  <Pressable onPress={() => setIsPayoutBankPickerVisible(false)} style={styles.payoutBankModalClose}>
+                    <Text style={styles.profileSaveText}>Close</Text>
+                  </Pressable>
+                </View>
+              </View>
+            </Modal>
             {payoutHistory.length ? (
               <View style={styles.payoutHistory}>
                 <Text style={styles.payoutHistoryTitle}>Recent payouts</Text>
@@ -7365,18 +7474,19 @@ function AppContent() {
           <View style={styles.riderEarningsDetails}>
             <View style={styles.riderEarningsDetail}>
               <Text style={styles.riderEarningsAmount}>{riderPayoutSummary ? formatCurrency(riderPayoutSummary.awaiting_reconciliation) : '—'}</Text>
-              <Text style={styles.riderEarningsLabel}>Waiting for cash reconciliation</Text>
+              <Text style={styles.riderEarningsLabel}>Waiting for payout confirmation</Text>
             </View>
             <View style={styles.riderEarningsDetail}>
               <Text style={styles.riderEarningsAmount}>{riderPayoutSummary ? formatCurrency(riderPayoutSummary.ready_for_payout) : '—'}</Text>
-              <Text style={styles.riderEarningsLabel}>Ready for admin payout</Text>
+              <Text style={styles.riderEarningsLabel}>Ready for transfer</Text>
             </View>
             <View style={styles.riderEarningsDetail}>
               <Text style={styles.riderEarningsAmount}>{riderPayoutSummary ? formatCurrency(riderPayoutSummary.paid_to_date) : '—'}</Text>
               <Text style={styles.riderEarningsLabel}>Paid to date</Text>
             </View>
           </View>
-          <Text style={styles.riderEarningsNote}>₦1,500 is earned per completed delivery. Payouts are sent manually by GetBuy.</Text>
+          <Text style={styles.riderEarningsNote}>Monnify transfers processing: {riderPayoutSummary ? formatCurrency(riderPayoutSummary.transfer_processing) : '—'}</Text>
+          <Text style={styles.riderEarningsNote}>Rider earnings are ₦200/km from each store pickup to the buyer. Monnify transfers start after the buyer confirms receipt; cash orders require remittance confirmation.</Text>
         </View>
 
         {deliveryTab === 'assignments' ? (
@@ -7526,7 +7636,7 @@ function AppContent() {
                     <>
                       <Text style={styles.remittanceTitle}>Cash remittance · {formatCurrency(order.total)}</Text>
                       {riderRemittances[order.id]?.status === 'confirmed' ? (
-                        <Text style={styles.remittanceStatus}>Transfer confirmed. Rider payout of ₦1,500 is queued for admin payment.</Text>
+                        <Text style={styles.remittanceStatus}>Transfer confirmed. Your cash-order payout is ready for GetBuy to process.</Text>
                       ) : riderRemittances[order.id]?.status === 'pending' ? (
                         <Text style={styles.remittanceStatus}>Transfer reference {riderRemittances[order.id].transfer_reference} is awaiting admin confirmation.</Text>
                       ) : (
@@ -7580,7 +7690,7 @@ function AppContent() {
                     <>
                       <Text style={styles.remittanceTitle}>Cash remittance · {formatCurrency(order.total)}</Text>
                       {riderRemittances[order.id]?.status === 'confirmed' ? (
-                        <Text style={styles.remittanceStatus}>Transfer confirmed. Rider payout of ₦1,500 is queued for admin payment.</Text>
+                        <Text style={styles.remittanceStatus}>Transfer confirmed. Your cash-order payout is ready for GetBuy to process.</Text>
                       ) : riderRemittances[order.id]?.status === 'pending' ? (
                         <Text style={styles.remittanceStatus}>Transfer reference {riderRemittances[order.id].transfer_reference} is awaiting admin confirmation.</Text>
                       ) : (
@@ -9520,9 +9630,7 @@ function AppContent() {
 
   if (screen === 'cart') {
     const cartSubtotal = getCartSubtotal(selectedCartLines);
-    const cartDeliveryFee = selectedCartLines.length
-      ? getDeliveryFee(location) * getCartPickupCount(selectedCartLines)
-      : 0;
+    const cartDeliveryFee = 0;
     const cartServiceFees = 200;
     const cartTotal = selectedCartLines.length
       ? Math.max(0, cartSubtotal - promoDiscount) + cartDeliveryFee + cartServiceFees
@@ -9650,7 +9758,7 @@ function AppContent() {
               </View>
               <View style={styles.cartSummaryLine}>
                 <Text style={styles.cartSummaryLabel}>Delivery fee</Text>
-                <Text style={styles.cartSummaryAmount}>{formatCurrency(cartDeliveryFee)}</Text>
+                <Text style={styles.cartSummaryAmount}>Calculated before payment</Text>
               </View>
               <View style={styles.cartSummaryLine}>
                 <Text style={styles.cartSummaryLabel}>Service fees</Text>
@@ -9661,7 +9769,7 @@ function AppContent() {
                 <Text style={styles.cartSummaryTotalLabel}>Total</Text>
                 <Text style={styles.cartSummaryTotalAmount}>{formatCurrency(cartTotal)}</Text>
               </View>
-              <Text style={styles.cartSummaryHint}>Fixed delivery fee is charged for each pickup location and is based on your delivery area.</Text>
+              <Text style={styles.cartSummaryHint}>Delivery is calculated from road-route distance at ₦200/km for each store pickup. You’ll see the exact fee before paying.</Text>
             </View>
           </>
         )}
@@ -9686,7 +9794,7 @@ function AppContent() {
   if (screen === 'checkout') {
     const checkoutSubtotal = getCartSubtotal(selectedCartLines);
     const checkoutFulfillmentCount = getCartPickupCount(selectedCartLines);
-    const deliveryFee = getDeliveryFee(location) * Math.max(1, checkoutFulfillmentCount);
+    const deliveryFee = 0;
     const bookingFee = 100;
     const roadDevelopmentLevy = 100;
     const checkoutTotal = Math.max(0, checkoutSubtotal - promoDiscount) + deliveryFee + bookingFee + roadDevelopmentLevy;
@@ -9713,9 +9821,9 @@ function AppContent() {
         footer={!isGuestBrowsing ? (
           <View style={styles.shoppingStickyFooter}>
             <View style={styles.shoppingFooterTotal}>
-              <Text style={styles.shoppingFooterLabel}>CURRENT ESTIMATE</Text>
+              <Text style={styles.shoppingFooterLabel}>ITEMS + SERVICE ESTIMATE</Text>
               <Text style={styles.shoppingFooterAmount}>{formatCurrency(checkoutTotal)}</Text>
-              <Text style={styles.shoppingFooterHint}>Fixed fees · one rider claims the ready order</Text>
+              <Text style={styles.shoppingFooterHint}>Delivery is calculated before payment · one rider claims the ready order</Text>
             </View>
             <Pressable
               accessibilityRole="button"
@@ -9825,8 +9933,8 @@ function AppContent() {
               ))}
             </View>
             <View style={styles.featureCard}>
-              <Text style={styles.productName}>Fixed delivery & dispatch</Text>
-              <Text style={styles.productStore}>Delivery is {formatCurrency(getDeliveryFee(location))} per pickup location. Pay once; sellers are notified after payment, and one verified, available rider covering all pickup areas can claim the order after all sellers prepare it.</Text>
+              <Text style={styles.productName}>Distance-based delivery & dispatch</Text>
+              <Text style={styles.productStore}>Delivery is calculated at ₦200/km from each store pickup to your address. The exact route fee and total are shown on your order before payment. One verified, available rider covering all pickup areas can claim the order after all sellers prepare it.</Text>
               {promoDiscount > 0 ? (
                 <SecondaryButton
                   label={`Remove promo ${promoCode} · ${formatCurrency(promoDiscount)} off`}
@@ -9867,12 +9975,12 @@ function AppContent() {
               ) : null}
               <View style={styles.checkoutCostRow}>
                 <View style={styles.checkoutFeeCopy}>
-                  <Text style={styles.checkoutCostLabel}>Fixed delivery fee</Text>
+                  <Text style={styles.checkoutCostLabel}>Delivery fee</Text>
                   <Text style={styles.checkoutFeeHint}>
-                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · {formatCurrency(getDeliveryFee(location))} each
+                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · road route at ₦200/km
                   </Text>
                 </View>
-                <Text style={styles.checkoutCostValue}>{formatCurrency(deliveryFee)}</Text>
+                <Text style={styles.checkoutCostValue}>Calculated before payment</Text>
               </View>
               <View style={styles.checkoutCostRow}>
                 <Text style={styles.checkoutCostLabel}>Service fee</Text>
@@ -9883,10 +9991,10 @@ function AppContent() {
                 <Text style={styles.checkoutCostValue}>{formatCurrency(roadDevelopmentLevy)}</Text>
               </View>
               <View style={[styles.checkoutCostRow, styles.checkoutGrandTotal]}>
-                <Text style={styles.checkoutGrandTotalLabel}>Current estimate</Text>
+                <Text style={styles.checkoutGrandTotalLabel}>Items + service estimate</Text>
                 <Text style={styles.checkoutGrandTotalValue}>{formatCurrency(checkoutTotal)}</Text>
               </View>
-              <Text style={styles.checkoutFeeHint}>The total is fixed before payment. Sellers receive your order after payment succeeds; riders only see it after all sellers mark their items ready.</Text>
+              <Text style={styles.checkoutFeeHint}>This estimate excludes delivery. Place the order to calculate road-route fees; review the final total before paying. Sellers are notified after payment succeeds, and riders see the order after all sellers mark it ready.</Text>
             </View>
             {usePaymentSimulator ? (
               <View style={styles.paymentSetupNotice}>
@@ -10106,7 +10214,7 @@ function AppContent() {
                 </Pressable>
                 {role === 'buyer' && order.deliveryFulfillments.length ? (
                   <View style={styles.featureCard}>
-                    <Text style={styles.productName}>Pickup locations and fixed delivery fees</Text>
+                    <Text style={styles.productName}>Pickup locations and road-route fees · ₦200/km per store</Text>
                     {order.deliveryFulfillments.map((fulfillment) => (
                       <View key={fulfillment.id} style={styles.deliveryFeeSummaryRow}>
                         <View style={styles.productCopy}>
@@ -10116,7 +10224,7 @@ function AppContent() {
                               ? `Rider · ${fulfillment.riderName} · ${fulfillment.status.replace(/_/g, ' ')}`
                               : fulfillment.status === 'approved'
                                 ? order.paymentStatus === 'pending'
-                                  ? 'Fixed fee · ready for payment'
+                                  ? `Road-route fee · ${formatCurrency(fulfillment.offeredFee || fulfillment.recommendedFee)} · ready for payment`
                                   : 'Waiting for seller to prepare the order'
                                 : fulfillment.status.replace(/_/g, ' ')}
                           </Text>
@@ -11827,6 +11935,17 @@ const styles = StyleSheet.create({
   profileDetailsCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 20, borderWidth: 1, padding: 16 },
   payoutAccountCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 16, borderWidth: 1, marginTop: 16, padding: 16 },
   payoutAccountHint: { color: '#667C96', fontSize: 12, lineHeight: 18, marginBottom: 8, marginTop: 4 },
+  payoutBankPicker: { borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, marginBottom: 12, minHeight: 50, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 },
+  payoutBankPickerText: { color: '#1B2B40', fontSize: 14, fontWeight: '700' },
+  payoutBankPickerCode: { color: '#667C96', fontSize: 11, marginTop: 3 },
+  payoutBankModalBackdrop: { backgroundColor: 'rgba(10, 25, 45, 0.55)', flex: 1, justifyContent: 'center', padding: 20 },
+  payoutBankModalCard: { backgroundColor: '#FFF', borderRadius: 16, maxHeight: '80%', padding: 16 },
+  payoutBankModalTitle: { color: '#143A73', fontSize: 18, fontWeight: '800', marginBottom: 12 },
+  payoutBankSearch: { borderColor: '#C9D8E8', borderRadius: 10, borderWidth: 1, color: '#1B2B40', marginBottom: 8, minHeight: 44, paddingHorizontal: 12 },
+  payoutBankOption: { alignItems: 'center', borderBottomColor: '#E8EFF7', borderBottomWidth: 1, flexDirection: 'row', justifyContent: 'space-between', minHeight: 44, paddingVertical: 8 },
+  payoutBankOptionName: { color: '#1B2B40', flex: 1, fontSize: 13, fontWeight: '600' },
+  payoutBankOptionCode: { color: '#667C96', fontSize: 12, marginLeft: 8 },
+  payoutBankModalClose: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 10, marginTop: 12, minHeight: 42, justifyContent: 'center' },
   payoutHistory: { borderTopColor: '#D6E4F2', borderTopWidth: 1, marginTop: 14, paddingTop: 12 },
   payoutHistoryTitle: { color: '#143A73', fontSize: 14, fontWeight: '800', marginBottom: 6 },
   payoutHistoryRow: { alignItems: 'center', borderBottomColor: '#E8EFF7', borderBottomWidth: 1, flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 9 },

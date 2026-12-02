@@ -1,6 +1,8 @@
 import {
   createAdminClient,
+  getAccessToken,
   getEnvironment,
+  getMonnifyBaseUrl,
   getMonnifyOrder,
   verifyMonnifyPayment,
 } from '../_shared/monnify.ts';
@@ -55,8 +57,54 @@ Deno.serve(async (request) => {
     if (request.method !== 'POST') return respond({ error: 'Method not allowed.' }, 405);
     const body = await request.json() as {
       paymentReference?: string;
-      eventData?: { paymentReference?: string };
+      reference?: string;
+      transactionReference?: string;
+      eventData?: {
+        paymentReference?: string;
+        reference?: string;
+        transactionReference?: string;
+      };
     };
+    const transferReference = body.eventData?.reference
+      || body.eventData?.transactionReference
+      || body.reference
+      || body.transactionReference;
+    if (transferReference?.startsWith('GBRIDER-')) {
+      const { data: payout, error: payoutError } = await admin.from('marketplace_payouts')
+        .select('id, amount, order_id')
+        .eq('monnify_transfer_reference', transferReference)
+        .eq('payout_type', 'rider')
+        .maybeSingle();
+      if (payoutError) throw payoutError;
+      if (!payout) return respond({ error: 'Rider payout not found.' }, 404);
+
+      const accessToken = await getAccessToken(env);
+      const statusUrl = new URL(`${getMonnifyBaseUrl()}/api/v2/disbursements/single/summary`);
+      statusUrl.searchParams.set('reference', transferReference);
+      const statusResponse = await fetch(statusUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const statusPayload = await statusResponse.json();
+      if (!statusResponse.ok || statusPayload?.requestSuccessful !== true || !statusPayload.responseBody) {
+        return respond({ error: 'Monnify transfer status is not available yet.' }, 502);
+      }
+
+      const transfer = statusPayload.responseBody;
+      if (transfer.reference !== transferReference || Number(transfer.amount) !== Number(payout.amount)) {
+        throw new Error('Monnify rider transfer details did not match the saved payout.');
+      }
+      if (transfer.status === 'SUCCESS' || transfer.status === 'FAILED') {
+        const { error: updateError } = await admin.rpc('admin_update_monnify_rider_payout', {
+          p_payout_id: payout.id,
+          p_transfer_reference: transferReference,
+          p_transfer_status: transfer.status === 'SUCCESS' ? 'paid' : 'failed',
+          p_error: transfer.status === 'FAILED' ? 'Monnify reported that this transfer failed.' : null,
+        });
+        if (updateError) throw updateError;
+      }
+      return respond({ received: true, transfer_status: transfer.status });
+    }
+
     const paymentReference = body.eventData?.paymentReference || body.paymentReference;
     if (!paymentReference || typeof paymentReference !== 'string') {
       return respond({ error: 'Monnify payment reference is missing.' }, 400);

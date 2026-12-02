@@ -1,0 +1,228 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import {
+  createAdminClient,
+  getAccessToken,
+  getEnvironment,
+  getMonnifyBaseUrl,
+} from '../_shared/monnify.ts';
+import { createServerErrorId, logServerError } from '../_shared/server-errors.ts';
+
+const corsHeaders = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+};
+
+type PayoutBank = { code: string; name: string };
+
+function respond(body: Record<string, unknown>, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+  });
+}
+
+function requiredSetting(key: string) {
+  const value = Deno.env.get(key);
+  if (!value) throw new Error(`Monnify rider payouts are not configured. Missing server setting: ${key}.`);
+  return value;
+}
+
+async function getBanks(baseUrl: string, accessToken: string) {
+  const response = await fetch(`${baseUrl}/api/v1/banks`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const payload = await response.json();
+  if (!response.ok || payload?.requestSuccessful !== true || !Array.isArray(payload.responseBody)) {
+    throw new Error('Monnify could not load its supported bank list.');
+  }
+  const banks = payload.responseBody
+    .map((bank: Record<string, unknown>) => {
+      const code = bank?.code ?? bank?.bankCode;
+      return {
+      code: typeof code === 'number' || typeof code === 'string' ? String(code) : null,
+      name: typeof bank?.name === 'string' ? bank.name : bank?.bankName,
+      };
+    })
+    .filter((bank: { code: string | null; name: unknown }): bank is PayoutBank =>
+      typeof bank.code === 'string' && typeof bank.name === 'string');
+  return banks;
+}
+
+async function saveTransferStatus(
+  admin: ReturnType<typeof createAdminClient>,
+  payoutId: string,
+  reference: string,
+  status: 'processing' | 'failed' | 'paid',
+  error?: string,
+) {
+  const { error: saveError } = await admin.rpc('admin_update_monnify_rider_payout', {
+    p_payout_id: payoutId,
+    p_transfer_reference: reference,
+    p_transfer_status: status,
+    p_error: error || null,
+  });
+  if (saveError) throw saveError;
+}
+
+async function refreshTransferStatus(
+  baseUrl: string,
+  accessToken: string,
+  admin: ReturnType<typeof createAdminClient>,
+  payout: Record<string, unknown>,
+) {
+  const reference = payout.transfer_reference as string;
+  const response = await fetch(
+    `${baseUrl}/api/v2/disbursements/single/summary?reference=${encodeURIComponent(reference)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+  );
+  const payload = await response.json();
+  if (!response.ok || payload?.requestSuccessful !== true || !payload.responseBody) {
+    return { status: 'processing', reference };
+  }
+
+  const transfer = payload.responseBody;
+  if (transfer.reference !== reference || Number(transfer.amount) !== Number(payout.amount)) {
+    throw new Error('Monnify transfer details did not match the saved rider payout.');
+  }
+  if (transfer.status === 'SUCCESS') {
+    await saveTransferStatus(admin, payout.payout_id as string, reference, 'paid');
+    return { status: 'paid', reference };
+  }
+  if (transfer.status === 'FAILED') {
+    await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'Monnify reported that this transfer failed.');
+    return { status: 'failed', reference };
+  }
+  return { status: 'processing', reference };
+}
+
+Deno.serve(async (request) => {
+  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (request.method !== 'POST') return respond({ error: 'Method not allowed.' }, 405);
+
+  try {
+    const authorization = request.headers.get('Authorization');
+    if (!authorization?.startsWith('Bearer ')) return respond({ error: 'Sign in is required.' }, 401);
+
+    const env = getEnvironment();
+    const token = authorization.slice('Bearer '.length);
+    const userClient = createClient(env.supabaseUrl, env.anonKey, {
+      global: { headers: { Authorization: authorization } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: userData, error: userError } = await userClient.auth.getUser(token);
+    if (userError || !userData.user) return respond({ error: 'Your session is invalid. Sign in again.' }, 401);
+
+    const admin = createAdminClient(env);
+    const payload = await request.json() as { action?: string; order_id?: string };
+    const baseUrl = getMonnifyBaseUrl();
+    const accessToken = await getAccessToken(env);
+
+    if (payload.action === 'banks') {
+      const banks = await getBanks(baseUrl, accessToken);
+      return respond({ banks });
+    }
+
+    if (payload.action !== 'process_order' || !payload.order_id) {
+      return respond({ error: 'A valid rider payout action and order ID are required.' }, 400);
+    }
+
+    const { data: order, error: orderError } = await admin.from('orders')
+      .select('id, buyer_id, status, payment_method, payment_status, payment_simulated, buyer_confirmed_at')
+      .eq('id', payload.order_id)
+      .maybeSingle();
+    if (orderError) throw orderError;
+    if (!order || order.buyer_id !== userData.user.id) return respond({ error: 'Order not found.' }, 404);
+    if (order.status !== 'completed' || !order.buyer_confirmed_at
+      || order.payment_method !== 'monnify' || order.payment_status !== 'paid' || order.payment_simulated) {
+      return respond({ error: 'Rider payout waits for completed delivery, buyer receipt confirmation, and verified Monnify payment.' }, 409);
+    }
+
+    const { data: payouts, error: payoutsError } = await admin.from('marketplace_payouts')
+      .select('id')
+      .eq('order_id', order.id)
+      .eq('payout_type', 'rider')
+      .eq('status', 'due');
+    if (payoutsError) throw payoutsError;
+    if (!payouts?.length) return respond({ order_id: order.id, transfers: [] });
+
+    const sourceAccountNumber = requiredSetting('MONNIFY_SOURCE_ACCOUNT_NUMBER');
+    const transfers = [];
+    for (const payoutRow of payouts) {
+      const { data: claimedData, error: claimError } = await admin.rpc('admin_claim_monnify_rider_payout', {
+        p_payout_id: payoutRow.id,
+      });
+      if (claimError) throw claimError;
+      const payout = claimedData as Record<string, unknown>;
+      const reference = payout.transfer_reference as string;
+      if (payout.transfer_status === 'processing' && payout.should_initiate !== true) {
+        transfers.push(await refreshTransferStatus(baseUrl, accessToken, admin, payout));
+        continue;
+      }
+
+      const accountNumber = payout.account_number as string;
+      const bankCode = payout.bank_code as string;
+      const validationUrl = new URL(`${baseUrl}/api/v1/disbursements/account/validate`);
+      validationUrl.searchParams.set('accountNumber', accountNumber);
+      validationUrl.searchParams.set('bankCode', bankCode);
+      const validationResponse = await fetch(validationUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      const validationPayload = await validationResponse.json();
+      const validatedAccountName = validationPayload?.responseBody?.accountName;
+      if (!validationResponse.ok || validationPayload?.requestSuccessful !== true
+        || typeof validatedAccountName !== 'string') {
+        await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'Monnify could not verify the rider bank account.');
+        transfers.push({ status: 'failed', reference });
+        continue;
+      }
+
+      const normalizeAccountName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (normalizeAccountName(validatedAccountName) !== normalizeAccountName(payout.account_name as string)) {
+        await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'The verified bank account name does not match the rider’s saved account name.');
+        transfers.push({ status: 'failed', reference });
+        continue;
+      }
+
+      const transferResponse = await fetch(`${baseUrl}/api/v2/disbursements/single`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Number(payout.amount),
+          reference,
+          narration: `GetBuy rider payout ${String(order.id).slice(0, 8)}`,
+          destinationBankCode: bankCode,
+          destinationAccountNumber: accountNumber,
+          destinationAccountName: validatedAccountName,
+          currency: 'NGN',
+          sourceAccountNumber,
+        }),
+      });
+      const transferPayload = await transferResponse.json();
+      if (!transferResponse.ok || transferPayload?.requestSuccessful !== true || !transferPayload.responseBody) {
+        await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'Monnify did not accept the rider transfer request.');
+        transfers.push({ status: 'failed', reference });
+        continue;
+      }
+
+      const transfer = transferPayload.responseBody;
+      if (transfer.reference !== reference || Number(transfer.amount) !== Number(payout.amount)) {
+        throw new Error('Monnify returned transfer details that did not match the rider payout.');
+      }
+      if (transfer.status === 'SUCCESS') {
+        await saveTransferStatus(admin, payout.payout_id as string, reference, 'paid');
+        transfers.push({ status: 'paid', reference });
+      } else if (transfer.status === 'FAILED') {
+        await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'Monnify reported that this transfer failed.');
+        transfers.push({ status: 'failed', reference });
+      } else {
+        transfers.push({ status: 'processing', reference });
+      }
+    }
+    return respond({ order_id: order.id, transfers });
+  } catch (error) {
+    const errorId = createServerErrorId();
+    logServerError(errorId, 'monnify-rider-payout', error);
+    return respond({ error: 'Unable to process the rider payout. Finance can review the transfer status.', error_id: errorId }, 500);
+  }
+});

@@ -22,6 +22,9 @@ type FinanceData = {
     amount: number;
     status: string;
     transfer_reference: string | null;
+    monnify_transfer_status?: string;
+    monnify_transfer_reference?: string | null;
+    monnify_transfer_error?: string | null;
     created_at: string;
     beneficiary_name: string;
     beneficiary_email: string;
@@ -464,6 +467,7 @@ export default function AdminApp() {
         { data: storeSubaccountData, error: storeSubaccountError },
         { data: riderData, error: riderError },
         { data: financeData, error: financeError },
+        { data: riderTransferData, error: riderTransferError },
         { data: issueData, error: issueError },
         { data: cancellationData, error: cancellationError },
         { data: refundData, error: refundError },
@@ -482,6 +486,7 @@ export default function AdminApp() {
           : Promise.resolve({ data: null, error: null }),
         canManageAccounts ? supabase.rpc('get_rider_verification_queue') : Promise.resolve({ data: null, error: null }),
         canHandleFinance ? supabase.rpc('get_admin_finance_dashboard') : Promise.resolve({ data: null, error: null }),
+        canHandleFinance ? supabase.rpc('get_admin_monnify_rider_transfers') : Promise.resolve({ data: null, error: null }),
         canHandleSupport ? supabase.from('order_issues')
           .select('id, order_id, buyer_id, issue_type, description, status, admin_note, created_at')
           .order('created_at', { ascending: false }).limit(100) : Promise.resolve({ data: null, error: null }),
@@ -502,6 +507,7 @@ export default function AdminApp() {
       if (storeSubaccountError) throw storeSubaccountError;
       if (riderError) throw riderError;
       if (financeError) throw financeError;
+      if (riderTransferError) throw riderTransferError;
       if (issueError) throw issueError;
       if (cancellationError) throw cancellationError;
       if (refundError) throw refundError;
@@ -557,7 +563,27 @@ export default function AdminApp() {
       setStoreSubaccounts(storeCodes);
       setStoreSubaccountDrafts(storeCodes);
       setRiderRequests(signedRiders);
-      setFinance((financeData || { collection_account: null, payouts: [], remittances: [] }) as FinanceData);
+      const riderTransfersByPayout = new Map(((riderTransferData || []) as Array<{
+        payout_id: string;
+        transfer_status: string;
+        transfer_reference: string | null;
+        transfer_error: string | null;
+      }>).map((transfer) => [transfer.payout_id, transfer]));
+      const financeSnapshot = (financeData || { collection_account: null, payouts: [], remittances: [] }) as FinanceData;
+      setFinance({
+        ...financeSnapshot,
+        payouts: financeSnapshot.payouts.map((payout) => {
+          const transfer = riderTransfersByPayout.get(payout.id);
+          return transfer && payout.payout_type === 'rider'
+            ? {
+              ...payout,
+              monnify_transfer_status: transfer.transfer_status,
+              monnify_transfer_reference: transfer.transfer_reference,
+              monnify_transfer_error: transfer.transfer_error,
+            }
+            : payout;
+        }),
+      });
       setSupportIssues(((issueData || []) as SupportIssue[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
       setCancellationRequests(((cancellationData || []) as CancellationRequest[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
       setRefundRequests(((refundData || []) as RefundRequest[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
@@ -1600,20 +1626,33 @@ export default function AdminApp() {
                 {finance.remittances.length === 0 ? <Empty>No cash remittances are awaiting review.</Empty> : null}
               </section>
               <section className="panel">
-                <div className="section-heading"><div><h2>Seller and rider payouts</h2><p>Policy: sellers receive 100% of product sales; buyers pay delivery and service fees separately. Riders receive ₦1,500 per completed delivery.</p></div><Status value={`${filtered.payouts.length} due`} /></div>
-                <p className="finance-warning">Payouts are blocked until the buyer confirms delivery. For cash orders, also confirm the rider’s remittance. Complete bank transfers outside GetBuy, then record the reference here.</p>
+                <div className="section-heading"><div><h2>Seller and rider payouts</h2><p>Seller product payments go to linked Monnify subaccounts. Rider fees are ₦200/km from each store pickup to the buyer.</p></div><Status value={`${filtered.payouts.length} due`} /></div>
+                <p className="finance-warning">Monnify rider transfers start only after the buyer confirms receipt. Transfers still processing must not be paid manually. Cash orders require confirmed rider remittance; seller payouts and exceptions can be handled manually.</p>
                 {filtered.payouts.map((row) => {
                   const buyerAndPaymentConfirmed = row.remittance_status === 'confirmed' || row.remittance_status === 'payment_verified';
-                  const canPay = buyerAndPaymentConfirmed && Boolean(row.bank_name && row.account_name && row.account_number);
+                  const transferInProgress = row.payout_type === 'rider' && row.monnify_transfer_status === 'processing';
+                  const canPay = !transferInProgress && buyerAndPaymentConfirmed && Boolean(row.bank_name && row.account_name && row.account_number);
+                  const payoutStatusLabel = transferInProgress
+                    ? 'Monnify transfer processing'
+                    : row.monnify_transfer_status === 'failed'
+                      ? 'Monnify transfer failed · review'
+                      : row.remittance_status === 'waiting_for_buyer'
+                        ? 'waiting for buyer confirmation'
+                        : row.remittance_status === 'payment_verified'
+                          ? 'payment verified'
+                          : row.remittance_status === 'confirmed'
+                            ? 'remittance confirmed'
+                            : 'waiting for remittance';
                   return (
                     <article className="review-card payout-card" key={row.id}>
-                      <div className="review-card-heading"><div><h3>{row.payout_type === 'seller' ? 'Store owner' : 'Delivery rider'} payout · {money(Number(row.amount))}</h3><p>Order #{row.order_id.slice(0, 8).toUpperCase()} · {row.beneficiary_name} · {row.beneficiary_email}</p></div><Status value={row.remittance_status === 'waiting_for_buyer' ? 'waiting for buyer confirmation' : row.remittance_status === 'payment_verified' ? 'payment verified' : row.remittance_status === 'confirmed' ? 'remittance confirmed' : 'waiting for remittance'} /></div>
+                      <div className="review-card-heading"><div><h3>{row.payout_type === 'seller' ? 'Store owner' : 'Delivery rider'} payout · {money(Number(row.amount))}</h3><p>Order #{row.order_id.slice(0, 8).toUpperCase()} · {row.beneficiary_name} · {row.beneficiary_email}</p></div><Status value={payoutStatusLabel} /></div>
                       {row.payout_type === 'seller' ? <p className="review-detail"><b>Store(s):</b> {row.store_names || 'Store not found'} · <b>Owner:</b> {row.beneficiary_name}</p> : null}
+                      {row.monnify_transfer_error ? <p className="missing-document">{row.monnify_transfer_error}</p> : null}
                       <p className="review-detail"><b>Bank:</b> {row.bank_name || 'Not provided'} · <b>Account:</b> {row.account_name || 'Not provided'} · <b>Number:</b> {row.account_number || 'Not provided'}</p>
                       {!row.bank_name || !row.account_name || !row.account_number ? <p className="missing-document">Recipient must save valid payout bank details before transfer.</p> : null}
                       <div className="payout-transfer-row">
                         <input aria-label="Bank transfer reference" value={transferReferences[row.id] || ''} onChange={(event) => setTransferReferences((current) => ({ ...current, [row.id]: event.target.value }))} placeholder="Bank transfer reference" />
-                        <button className="button button-success" disabled={busyId === row.id || !canPay || !(transferReferences[row.id] || '').trim()} onClick={() => void payPayout(row.id)}>{busyId === row.id ? 'Saving…' : 'Record payout sent'}</button>
+                        <button className="button button-success" disabled={busyId === row.id || !canPay || !(transferReferences[row.id] || '').trim()} onClick={() => void payPayout(row.id)}>{transferInProgress ? 'Monnify processing…' : busyId === row.id ? 'Saving…' : 'Record payout sent'}</button>
                       </div>
                     </article>
                   );

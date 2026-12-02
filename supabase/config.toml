@@ -18,6 +18,9 @@ verify_jwt = false
 [functions.payment-simulator]
 verify_jwt = false
 
+[functions.monnify-rider-payout]
+verify_jwt = true
+
 [functions.secure-image-upload]
 verify_jwt = true
 
