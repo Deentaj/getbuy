@@ -201,15 +201,6 @@ type OrderDeliveryFulfillment = {
   offeredFee: number | null;
   status: string;
 };
-type DeliveryFeeOffer = {
-  fulfillment_id: string;
-  order_id: string;
-  market_area: string;
-  pickup_details: string;
-  delivery_address: string;
-  recommended_fee: number | string;
-  items_summary: string;
-};
 type DeliveryProofDraft = {
   uri: string;
   base64: string;
@@ -1164,6 +1155,12 @@ function getCartSubtotal(lines: CartLine[]) {
   return lines.reduce((sum, line) => sum + getCartLineUnitPrice(line) * line.quantity, 0);
 }
 
+function getCartPickupCount(lines: CartLine[]) {
+  return new Set(lines.map((line) =>
+    line.product.storeArea?.trim().toLowerCase() || 'unspecified market',
+  )).size;
+}
+
 function getCartCount(lines: CartLine[]) {
   return lines.length;
 }
@@ -1299,7 +1296,6 @@ function AppContent() {
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [pendingNotificationOrderId, setPendingNotificationOrderId] = useState<string | null>(null);
-  const [deliveryFeeDrafts, setDeliveryFeeDrafts] = useState<Record<string, string>>({});
   const [saved, setSaved] = useState<Product[]>([]);
   const [deliverySlot, setDeliverySlot] = useState<'morning' | 'afternoon' | 'evening'>('morning');
   const [deliveryDate, setDeliveryDate] = useState(() => getLagosDate());
@@ -1396,7 +1392,7 @@ function AppContent() {
   const [riderPlateNumber, setRiderPlateNumber] = useState('');
   const [riderVerificationStatus, setRiderVerificationStatus] = useState<'unverified' | 'pending' | 'verified' | 'rejected'>('unverified');
   const [deliveryOrders, setDeliveryOrders] = useState<DeliveryOrder[]>([]);
-  const [deliveryFeeOffers, setDeliveryFeeOffers] = useState<DeliveryFeeOffer[]>([]);
+  const [deliveryDashboardRefreshKey, setDeliveryDashboardRefreshKey] = useState(0);
   const [riderRemittances, setRiderRemittances] = useState<Record<string, RiderRemittance>>({});
   const [collectionAccount, setCollectionAccount] = useState<CollectionAccount | null>(null);
   const [remittanceReferences, setRemittanceReferences] = useState<Record<string, string>>({});
@@ -1816,6 +1812,9 @@ function AppContent() {
             incoming,
             ...current.filter((notification) => notification.id !== incoming.id),
           ].slice(0, 100));
+          if (role === 'delivery' && incoming.event_key.startsWith('delivery_claimed:')) {
+            setDeliveryDashboardRefreshKey((current) => current + 1);
+          }
           if (currentScreen.current !== 'notifications') {
             setToast(incoming.title);
             setTimeout(() => setToast(''), 3500);
@@ -3242,10 +3241,6 @@ function AppContent() {
       if (legacyError) throw legacyError;
       if (assignedError) throw assignedError;
       if (paymentError) throw paymentError;
-      const feeOfferResult = partner?.is_available && riderVerification?.status === 'verified'
-        ? await supabase.rpc('get_available_delivery_fee_offers')
-        : { data: [], error: null };
-      if (feeOfferResult.error) throw feeOfferResult.error;
       const { data: remittanceData, error: remittanceError } = await supabase.rpc('get_my_cod_remittances');
       if (remittanceError) throw remittanceError;
       const { data: collectionData, error: collectionError } = await supabase.rpc('get_cod_collection_account');
@@ -3267,10 +3262,6 @@ function AppContent() {
         })),
       ];
       const orderIds = [...new Set(deliveryOrderRows.map((order) => order.order_id || order.id))];
-      setDeliveryFeeOffers(((feeOfferResult.data || []) as DeliveryFeeOffer[]).map((offer) => ({
-        ...offer,
-        recommended_fee: Number(offer.recommended_fee),
-      })));
       const { data: slotRows, error: slotsError } = deliveryOrderRows.length
         ? await supabase.rpc('get_order_delivery_slots', { p_order_ids: orderIds })
         : { data: [], error: null };
@@ -3331,7 +3322,7 @@ function AppContent() {
       if (active) setDashboardNotice(getErrorMessage(error, 'Unable to load delivery jobs.'));
     });
     return () => { active = false; };
-  }, [role, screen, isSupabaseConfigured]);
+  }, [role, screen, isSupabaseConfigured, deliveryDashboardRefreshKey]);
 
   useEffect(() => {
     if (!isHydrated || !isSupabaseConfigured || !currentUserId || screen !== 'profile' || !['seller', 'delivery'].includes(role || '')) return;
@@ -5174,35 +5165,43 @@ function AppContent() {
     const status = nextStatus[order.status];
     if (!status) return;
     try {
-      const { data: updatedOrder, error } = await supabase.from('orders')
-        .update({ status })
-        .eq('id', order.dbId)
-        .eq('status', order.status)
-        .select('id')
-        .maybeSingle();
+      const { data, error } = await supabase.rpc('advance_seller_order', {
+        p_order_id: order.dbId,
+        p_expected_status: order.status,
+      });
       if (error) throw error;
-      if (!updatedOrder) throw new Error('This order changed before your update. Refresh the dashboard and try again.');
+      const progress = data as { overall_status?: unknown; order_status_changed?: unknown } | null;
+      if (!progress
+        || typeof progress.overall_status !== 'string'
+        || typeof progress.order_status_changed !== 'boolean') {
+        throw new Error('GetBuy could not confirm the seller order update.');
+      }
+      const overallStatus = progress.overall_status;
       setSellerOrders((current) => current.map((item) => item.dbId === order.dbId ? { ...item, status } : item));
       let progressPushFailed = false;
-      try {
-        await dispatchOrderProgress(order.dbId);
-      } catch (notificationError: unknown) {
-        progressPushFailed = true;
-        console.error('Order status was updated, but progress push notification dispatch failed.', notificationError);
+      if (progress.order_status_changed) {
+        try {
+          await dispatchOrderProgress(order.dbId);
+        } catch (notificationError: unknown) {
+          progressPushFailed = true;
+          console.error('Order status was updated, but progress push notification dispatch failed.', notificationError);
+        }
       }
-      if (status === 'ready') {
+      if (status === 'ready' && overallStatus === 'ready') {
         try {
           const { error: notificationError } = await supabase.functions.invoke('notify-order-event', {
             body: { event_type: 'order_ready', order_id: order.dbId },
           });
           if (notificationError) throw notificationError;
           setDashboardNotice(progressPushFailed
-            ? 'Order marked ready. Riders were notified, but the buyer progress push could not be sent.'
-            : 'Order marked ready. Available riders have been notified.');
+            ? 'Order marked ready. Matching riders can see it, but the buyer progress push could not be sent.'
+            : 'Order marked ready. Matching available riders can now see it.');
         } catch (notificationError: unknown) {
           console.error('Order is ready, but rider push notification dispatch failed.', notificationError);
-          setDashboardNotice('Order marked ready. Riders can see it in the app, but push notification delivery failed.');
+          setDashboardNotice('Order marked ready. Matching riders can see it in the app, but push notification delivery failed.');
         }
+      } else if (status === 'ready') {
+        setDashboardNotice('Your items are ready. The order will be sent to riders after the other sellers finish preparing their items.');
       } else if (progressPushFailed) {
         setDashboardNotice('Order status updated, but the buyer progress push notification could not be sent.');
       }
@@ -5379,11 +5378,11 @@ function AppContent() {
       }
       removeCheckedOutLines();
       setSelectedOrder(null);
-      setToast('Order created. We’ll collect one delivery amount for each pickup location before payment.');
+      setToast('Order created. Pay once; the seller will be notified after payment succeeds.');
       setScreen('orders');
     } catch (error: unknown) {
       if (createdOrderId) {
-        setToast('Your order was created. Open it to see rider delivery-fee offers before paying.');
+        setToast('Your order was created. Open it to continue to payment.');
         setScreen('orders');
       } else {
         setAuthError(await getFunctionErrorMessage(error, 'Unable to place your order. Please try again.'));
@@ -5393,7 +5392,7 @@ function AppContent() {
     }
   };
 
-  const approveDeliveryFeesAndPay = async (order: Order) => {
+  const startOrderPayment = async (order: Order) => {
     setIsSubmittingOrder(true);
     setAuthError('');
     setPaymentCheckMessage('');
@@ -5433,7 +5432,7 @@ function AppContent() {
         setOrders((current) => current.map((item) => item.dbId === order.dbId
           ? { ...approvedOrder, paymentSimulated: true }
           : item));
-        setPaymentCheckMessage('Delivery amounts approved. Test payment is ready; choose a simulated result below. No money will move.');
+        setPaymentCheckMessage('Your fixed delivery fees are confirmed. Choose a simulated payment result below. No money will move.');
         setScreen('tracking');
         return;
       }
@@ -6020,6 +6019,7 @@ function AppContent() {
         .eq('id', userData.id);
       if (error) throw error;
       setDeliveryStatus(nextStatus ? 'Available' : 'Offline');
+      setDeliveryDashboardRefreshKey((current) => current + 1);
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to update delivery availability.'));
     }
@@ -6029,36 +6029,15 @@ function AppContent() {
     try {
       const { data, error } = await supabase.rpc('claim_delivery_order', { p_order_id: orderId });
       if (error) throw error;
-      if (!data) throw new Error('Another delivery partner has already accepted this order.');
+      if (!data) {
+        setDeliveryDashboardRefreshKey((current) => current + 1);
+        throw new Error('This delivery is no longer available to claim. Your jobs are refreshing.');
+      }
       setDashboardNotice('Order accepted. It is now assigned to you.');
       setDeliveryOrders((current) => current.map((order) => order.id === orderId ? { ...order, assignedToCurrent: true } : order));
+      setDeliveryDashboardRefreshKey((current) => current + 1);
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to accept this delivery.'));
-    }
-  };
-
-  const submitDeliveryFeeOffer = async (offer: DeliveryFeeOffer) => {
-    const rawFee = deliveryFeeDrafts[offer.fulfillment_id] || String(offer.recommended_fee);
-    const amount = Number(rawFee.replace(/,/g, '').trim());
-    if (!Number.isFinite(amount) || amount < Number(offer.recommended_fee)) {
-      setDashboardNotice(`Enter at least the recommended ${formatCurrency(Number(offer.recommended_fee))} delivery amount.`);
-      return;
-    }
-    try {
-      const { error } = await supabase.rpc('submit_delivery_fee_offer', {
-        p_fulfillment_id: offer.fulfillment_id,
-        p_offered_fee: amount,
-      });
-      if (error) throw error;
-      setDeliveryFeeOffers((current) => current.filter((item) => item.fulfillment_id !== offer.fulfillment_id));
-      setDeliveryFeeDrafts((current) => {
-        const remaining = { ...current };
-        delete remaining[offer.fulfillment_id];
-        return remaining;
-      });
-      notify('Final delivery amount sent to the buyer for approval.');
-    } catch (error: unknown) {
-      setDashboardNotice(getErrorMessage(error, 'Unable to send your delivery amount.'));
     }
   };
 
@@ -7343,38 +7322,6 @@ function AppContent() {
 
         {deliveryTab === 'assignments' ? (
           <>
-            {deliveryFeeOffers.length ? (
-              <>
-                <View style={styles.deliverySectionHeader}>
-                  <Text style={styles.deliverySectionTitle}>Delivery fee requests</Text>
-                </View>
-                <Text style={styles.deliveryHint}>Send one final amount for each pickup location. The buyer will approve and pay once for the full order.</Text>
-                {deliveryFeeOffers.map((offer) => (
-                  <View key={offer.fulfillment_id} style={styles.deliveryOrderCard}>
-                    <Text style={styles.deliveryOrderId}>Order #{offer.order_id.slice(0, 8).toUpperCase()} · {offer.market_area}</Text>
-                    <Text style={styles.deliveryInfoBody}>Pickup: {offer.pickup_details || offer.market_area}</Text>
-                    <Text style={styles.deliveryInfoBody}>Deliver to: {offer.delivery_address}</Text>
-                    <Text style={styles.deliveryInfoBody}>{offer.items_summary}</Text>
-                    <Text style={styles.deliveryInfoBody}>Recommended amount: {formatCurrency(Number(offer.recommended_fee))}. You may add a top-up.</Text>
-                    <TextInput
-                      accessibilityLabel={`Final delivery amount for ${offer.market_area}`}
-                      keyboardType="decimal-pad"
-                      onChangeText={(value) => setDeliveryFeeDrafts((current) => ({
-                        ...current,
-                        [offer.fulfillment_id]: value,
-                      }))}
-                      placeholder={String(offer.recommended_fee)}
-                      style={styles.checkoutAddressInput}
-                      value={deliveryFeeDrafts[offer.fulfillment_id] ?? String(offer.recommended_fee)}
-                    />
-                    <PrimaryButton
-                      label="Send final amount"
-                      onPress={() => void submitDeliveryFeeOffer(offer)}
-                    />
-                  </View>
-                ))}
-              </>
-            ) : null}
             <View style={styles.deliverySectionHeader}>
               <Text style={styles.deliverySectionTitle}>Your next pickup</Text>
               <Pressable onPress={updateDeliveryAvailability} style={styles.deliveryAvailability}>
@@ -8666,7 +8613,7 @@ function AppContent() {
           <Ionicons color="#143A73" name="navigate-outline" size={21} style={styles.currentLocationIcon} />
           <Text style={styles.currentLocationButtonText}>{isGettingCurrentLocation ? 'Finding your area…' : 'Use my current area'}</Text>
         </Pressable>
-        <Text style={styles.locationHintText}>Location access is optional and only used when you tap the button. Your service area is filled in by name, not coordinates.</Text>
+        <Text style={styles.locationHintText}>Enter every pickup area you can cover, separated by commas or semicolons (for example: Kubwa, Gwarinpa). Orders with pickups in all listed areas can be assigned to you.</Text>
         <Field label="Address / current location" value={location} onChangeText={setLocation} placeholder="Street or nearby landmark (optional)" />
         <Text style={styles.fieldLabel}>Select ride</Text>
         <View style={styles.choiceRow}>
@@ -9514,7 +9461,9 @@ function AppContent() {
 
   if (screen === 'cart') {
     const cartSubtotal = getCartSubtotal(selectedCartLines);
-    const cartDeliveryFee = getDeliveryFee(location);
+    const cartDeliveryFee = selectedCartLines.length
+      ? getDeliveryFee(location) * getCartPickupCount(selectedCartLines)
+      : 0;
     const cartServiceFees = 200;
     const cartTotal = selectedCartLines.length
       ? Math.max(0, cartSubtotal - promoDiscount) + cartDeliveryFee + cartServiceFees
@@ -9653,7 +9602,7 @@ function AppContent() {
                 <Text style={styles.cartSummaryTotalLabel}>Total</Text>
                 <Text style={styles.cartSummaryTotalAmount}>{formatCurrency(cartTotal)}</Text>
               </View>
-              <Text style={styles.cartSummaryHint}>Delivery fee is based on your saved location and is confirmed at checkout.</Text>
+              <Text style={styles.cartSummaryHint}>Fixed delivery fee is charged for each pickup location and is based on your delivery area.</Text>
             </View>
           </>
         )}
@@ -9677,13 +9626,11 @@ function AppContent() {
 
   if (screen === 'checkout') {
     const checkoutSubtotal = getCartSubtotal(selectedCartLines);
-    const checkoutFulfillmentCount = new Set(selectedCartLines.map((line) =>
-      normalizeMarketArea(line.product.storeArea || '') || 'unspecified-market',
-    )).size;
+    const checkoutFulfillmentCount = getCartPickupCount(selectedCartLines);
     const deliveryFee = getDeliveryFee(location) * Math.max(1, checkoutFulfillmentCount);
     const bookingFee = 100;
     const roadDevelopmentLevy = 100;
-    const checkoutTotal = checkoutSubtotal + deliveryFee + bookingFee + roadDevelopmentLevy;
+    const checkoutTotal = Math.max(0, checkoutSubtotal - promoDiscount) + deliveryFee + bookingFee + roadDevelopmentLevy;
     const todayLagos = getLagosDate();
     const deliveryDateOptions = Array.from({ length: 15 }, (_, index) => {
       const date = new Date(`${todayLagos}T12:00:00.000Z`);
@@ -9709,7 +9656,7 @@ function AppContent() {
             <View style={styles.shoppingFooterTotal}>
               <Text style={styles.shoppingFooterLabel}>CURRENT ESTIMATE</Text>
               <Text style={styles.shoppingFooterAmount}>{formatCurrency(checkoutTotal)}</Text>
-              <Text style={styles.shoppingFooterHint}>Final amount follows rider offers</Text>
+              <Text style={styles.shoppingFooterHint}>Fixed fees · one rider claims the ready order</Text>
             </View>
             <Pressable
               accessibilityRole="button"
@@ -9819,8 +9766,8 @@ function AppContent() {
               ))}
             </View>
             <View style={styles.featureCard}>
-              <Text style={styles.productName}>Seller payment split</Text>
-              <Text style={styles.productStore}>Each store receives 100% of its item proceeds through Monnify. Promos and rewards are unavailable for split orders.</Text>
+              <Text style={styles.productName}>Fixed delivery & dispatch</Text>
+              <Text style={styles.productStore}>Delivery is {formatCurrency(getDeliveryFee(location))} per pickup location. Pay once; sellers are notified after payment, and one verified, available rider covering all pickup areas can claim the order after all sellers prepare it.</Text>
               {promoDiscount > 0 ? (
                 <SecondaryButton
                   label={`Remove promo ${promoCode} · ${formatCurrency(promoDiscount)} off`}
@@ -9853,11 +9800,17 @@ function AppContent() {
                 <Text style={styles.checkoutCostLabel}>Items subtotal</Text>
                 <Text style={styles.checkoutCostValue}>{formatCurrency(checkoutSubtotal)}</Text>
               </View>
+              {promoDiscount > 0 ? (
+                <View style={styles.checkoutCostRow}>
+                  <Text style={styles.checkoutCostLabel}>Promo discount</Text>
+                  <Text style={styles.checkoutCostValue}>−{formatCurrency(promoDiscount)}</Text>
+                </View>
+              ) : null}
               <View style={styles.checkoutCostRow}>
                 <View style={styles.checkoutFeeCopy}>
-                  <Text style={styles.checkoutCostLabel}>Recommended delivery amounts</Text>
+                  <Text style={styles.checkoutCostLabel}>Fixed delivery fee</Text>
                   <Text style={styles.checkoutFeeHint}>
-                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · final rider amounts may include a top-up
+                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · {formatCurrency(getDeliveryFee(location))} each
                   </Text>
                 </View>
                 <Text style={styles.checkoutCostValue}>{formatCurrency(deliveryFee)}</Text>
@@ -9874,7 +9827,7 @@ function AppContent() {
                 <Text style={styles.checkoutGrandTotalLabel}>Current estimate</Text>
                 <Text style={styles.checkoutGrandTotalValue}>{formatCurrency(checkoutTotal)}</Text>
               </View>
-              <Text style={styles.checkoutFeeHint}>We’ll collect each rider’s final amount first. You approve the combined total and pay once; sellers are notified only after payment succeeds.</Text>
+              <Text style={styles.checkoutFeeHint}>The total is fixed before payment. Sellers receive your order after payment succeeds; riders only see it after all sellers mark their items ready.</Text>
             </View>
             {usePaymentSimulator ? (
               <View style={styles.paymentSetupNotice}>
@@ -10094,16 +10047,18 @@ function AppContent() {
                 </Pressable>
                 {role === 'buyer' && order.deliveryFulfillments.length ? (
                   <View style={styles.featureCard}>
-                    <Text style={styles.productName}>Pickup locations and rider amounts</Text>
+                    <Text style={styles.productName}>Pickup locations and fixed delivery fees</Text>
                     {order.deliveryFulfillments.map((fulfillment) => (
                       <View key={fulfillment.id} style={styles.deliveryFeeSummaryRow}>
                         <View style={styles.productCopy}>
                           <Text style={styles.productName}>{fulfillment.marketArea}</Text>
                           <Text style={styles.productStore}>
-                            {fulfillment.status === 'awaiting_rider'
-                              ? `Waiting for a rider · recommended ${formatCurrency(fulfillment.recommendedFee)}`
-                              : fulfillment.status === 'offered'
-                                ? 'Final amount offered by rider'
+                            {fulfillment.riderName
+                              ? `Rider · ${fulfillment.riderName} · ${fulfillment.status.replace(/_/g, ' ')}`
+                              : fulfillment.status === 'approved'
+                                ? order.paymentStatus === 'pending'
+                                  ? 'Fixed fee · ready for payment'
+                                  : 'Waiting for seller to prepare the order'
                                 : fulfillment.status.replace(/_/g, ' ')}
                           </Text>
                         </View>
@@ -10122,10 +10077,10 @@ function AppContent() {
                           label={isSubmittingOrder
                             ? 'Starting secure payment…'
                             : order.paymentSimulated
-                              ? 'Approve amounts · continue test payment'
-                              : 'Approve amounts · pay once'}
+                              ? 'Continue test payment'
+                              : 'Pay securely'}
                           disabled={isSubmittingOrder}
-                          onPress={() => void approveDeliveryFeesAndPay(order)}
+                          onPress={() => void startOrderPayment(order)}
                         />
                       ) : null}
                   </View>
