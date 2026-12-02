@@ -17,6 +17,8 @@ export type MonnifyOrder = {
   payment_status: string;
   payment_reference: string | null;
   status: string;
+  promo_store_id: string | null;
+  promo_discount: number;
 };
 
 export function getEnvironment(): MonnifyEnvironment {
@@ -104,7 +106,7 @@ export async function verifyMonnifyPayment(
 
 export async function getMonnifyOrder(admin: SupabaseClient, orderId: string) {
   const { data, error } = await admin.from('orders')
-    .select('id, buyer_id, total, payment_method, payment_status, payment_reference, status')
+    .select('id, buyer_id, total, payment_method, payment_status, payment_reference, status, promo_store_id, promo_discount')
     .eq('id', orderId)
     .maybeSingle();
   if (error) throw error;

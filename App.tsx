@@ -1296,6 +1296,7 @@ function AppContent() {
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [pendingNotificationOrderId, setPendingNotificationOrderId] = useState<string | null>(null);
+  const [pendingMonnifyReturnOrderId, setPendingMonnifyReturnOrderId] = useState<string | null>(null);
   const [saved, setSaved] = useState<Product[]>([]);
   const [deliverySlot, setDeliverySlot] = useState<'morning' | 'afternoon' | 'evening'>('morning');
   const [deliveryDate, setDeliveryDate] = useState(() => getLagosDate());
@@ -2086,6 +2087,40 @@ function AppContent() {
   }, [orders, pendingNotificationOrderId]);
 
   useEffect(() => {
+    if (Platform.OS === 'web' || !pendingMonnifyReturnOrderId || !currentUserId) return;
+    const orderId = pendingMonnifyReturnOrderId;
+    setPendingMonnifyReturnOrderId(null);
+    if (isSubmittingOrder) return;
+    setPendingNotificationOrderId(orderId);
+    setScreen('orders');
+    setToast('Payment return received. Confirming with Monnify…');
+    let active = true;
+    supabase.functions.invoke('monnify-payment', {
+      body: { action: 'verify', order_id: orderId },
+    }).then(({ data, error }) => {
+      if (!active) return;
+      if (error) throw error;
+      if (data?.paid !== true) {
+        setToast('Payment is still processing. Open the order to check again shortly.');
+        return;
+      }
+      setOrders((current) => current.map((order) => order.dbId === orderId
+        ? { ...order, paymentStatus: 'paid' }
+        : order));
+      setToast(data.cancelled === true
+        ? 'Payment completed after this order was cancelled. A manual refund is pending review; please do not pay again.'
+        : 'Payment confirmed. Your order is being processed.');
+    }).catch(async (error: unknown) => {
+      if (active) {
+        setAuthError(await getFunctionErrorMessage(error, 'Payment returned, but GetBuy could not verify it yet. Check the order again before paying again.'));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [currentUserId, isSubmittingOrder, pendingMonnifyReturnOrderId]);
+
+  useEffect(() => {
     if (Platform.OS !== 'web' || !currentUserId) return;
     const handleMonnifyReturn = (event: MessageEvent) => {
       if (event.origin !== SUPABASE_FUNCTION_ORIGIN
@@ -2281,11 +2316,35 @@ function AppContent() {
       }
   };
 
+  const handleMonnifyAppReturn = (value: string | null | undefined) => {
+    if (Platform.OS === 'web' || !value) return;
+    try {
+      const url = new URL(value);
+      const path = url.pathname.replace(/\/+$/, '') || '/';
+      const isGetBuy = url.protocol === 'getbuy:'
+        && url.hostname === 'monnify-return'
+        && path === '/';
+      const isExpoGo = ['exp:', 'exps:'].includes(url.protocol)
+        && Boolean(url.hostname)
+        && path === '/--/monnify-return';
+      const orderId = url.searchParams.get('order_id');
+      if ((isGetBuy || isExpoGo) && orderId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId)) {
+        setPendingMonnifyReturnOrderId(orderId);
+      }
+    } catch {
+      return;
+    }
+  };
+
   useEffect(() => {
-    Linking.getInitialURL().then(handleAuthCallback).catch((error: unknown) => {
+    Linking.getInitialURL().then(async (url) => {
+      handleMonnifyAppReturn(url);
+      await handleAuthCallback(url);
+    }).catch((error: unknown) => {
       console.warn('Unable to process the GetBuy confirmation link.', error);
     });
     const subscription = Linking.addEventListener('url', ({ url }) => {
+      handleMonnifyAppReturn(url);
       handleAuthCallback(url).catch((error: unknown) => {
         console.warn('Unable to process the GetBuy confirmation link.', error);
       });
@@ -7175,7 +7234,7 @@ function AppContent() {
               <Text style={styles.sellerBalanceDetailLabel}>Paid to date</Text>
             </View>
           </View>
-          <Text style={styles.sellerBalanceNote}>Seller payouts are product sales net of any seller-funded promo discounts. Buyers pay delivery and service fees separately. Ready balance is paid manually by GetBuy.</Text>
+          <Text style={styles.sellerBalanceNote}>On successful payment, seller product amounts are routed to each store’s linked Monnify subaccount, net of seller-funded promo discounts. Delivery and service fees are paid separately to GetBuy.</Text>
         </View>
         <View style={styles.sellerReviewsCard}>
           <Text style={styles.sellerSectionTitle}>Recent store reviews</Text>
@@ -9837,7 +9896,7 @@ function AppContent() {
             ) : (
               <View style={styles.paymentSetupNotice}>
                 <Ionicons color="#8A5A10" name="information-circle-outline" size={20} />
-                <Text style={styles.paymentSetupNoticeText}>Payments go to GetBuy’s Monnify account. Seller payouts are sent manually after the buyer confirms receipt; refunds may also require manual processing.</Text>
+                <Text style={styles.paymentSetupNoticeText}>On successful payment, product amounts are split to each seller’s linked Monnify subaccount. Delivery and service fees go to GetBuy. Refunds may require manual processing.</Text>
               </View>
             )}
             {!location.trim() ? <Text style={styles.formHint}>Add a delivery address to prepare your order.</Text> : null}

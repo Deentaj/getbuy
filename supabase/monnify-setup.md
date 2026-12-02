@@ -2,7 +2,7 @@
 
 GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox; setting the Edge Function secret `MONNIFY_ENVIRONMENT` to `production` switches checkout and verification to Monnify's live API. Production payments can charge real money, so validate the full flow in sandbox before switching. Keep all Monnify credentials in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
 
-1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, and `20261129100000_manual_monnify_seller_payouts.sql`.
+1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, `20261129100000_manual_monnify_seller_payouts.sql`, and `20261202100000_restore_monnify_vendor_subaccounts.sql`.
 2. Set these secrets for the linked Supabase project using credentials and a contract code from the same Monnify environment:
 
    ```text
@@ -21,7 +21,7 @@ GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox;
    https://<project-ref>.supabase.co/functions/v1/monnify-webhook
    ```
 
-Checkout and payment verification use the configured Monnify environment. Payments settle to GetBuy's main Monnify account; seller payouts are sent and recorded manually through the admin portal after order completion. Existing subaccount configuration and split records are retained for historical records but are no longer used for new payments. Webhook payloads are only treated as prompts to independently verify transaction status, reference, currency, and amount with Monnify.
+Checkout and payment verification use the configured Monnify environment. Before enabling seller checkout, a super administrator must link each selling store to an existing Monnify subaccount code in **Admin panel → Stores → Monnify vendor subaccounts**. The subaccount must belong to the same Monnify environment as the configured API key and contract code. Orders with a seller that has no linked subaccount cannot start checkout. At payment initialization, GetBuy splits each store's product amount to its linked subaccount, less any seller-funded promo discount; delivery and service fees are excluded from seller splits. Webhook payloads are only treated as prompts to independently verify transaction status, reference, currency, and amount with Monnify.
 
 ## In-app payment simulator
 
@@ -40,7 +40,7 @@ The server-side flag is required even in development. Do not enable the simulato
 
 Apply `20261107040000_delivery_photo_proof.sql` to create the private `delivery-proofs` bucket and the rider-only completion RPC. Assigned riders take a photo while an order is in transit; they must upload it before marking delivery complete. Buyers can view the signed photo on the order page before confirming receipt. The photo bucket is private and access is limited to the buyer, assigned rider, and admins.
 
-Sellers receive their product sales net of any seller-funded promo discount; buyers pay delivery and service fees separately. Orders remain hidden from sellers and riders until payment is verified. Payouts remain ineligible until the buyer confirms receipt; cash orders also require an administrator-confirmed rider remittance. Payouts are still sent and recorded manually in the admin portal.
+Sellers receive their product sales net of any seller-funded promo discount through their linked Monnify subaccount; buyers pay delivery and service fees separately. Orders remain hidden from sellers and riders until payment is verified. The order payout ledger excludes amounts already routed through Monnify splits, avoiding a second manual payout. Cash orders still require an administrator-confirmed rider remittance.
 
 ## Buyer marketplace features
 

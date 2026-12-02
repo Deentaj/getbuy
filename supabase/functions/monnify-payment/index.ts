@@ -8,6 +8,7 @@ import {
   getMonnifyOrder,
   verifyMonnifyPayment,
 } from '../_shared/monnify.ts';
+import { parseMonnifyReturnTarget } from '../_shared/monnify-return.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -20,6 +21,116 @@ function respond(body: Record<string, unknown>, status = 200) {
     status,
     headers: { ...corsHeaders, 'Content-Type': 'application/json' },
   });
+}
+
+type StoreSplit = {
+  storeId: string;
+  beneficiaryId: string;
+  subAccountCode: string;
+  amount: number;
+};
+
+async function prepareStoreSplits(
+  admin: ReturnType<typeof createAdminClient>,
+  orderId: string,
+  orderTotal: number,
+  promoStoreId: string | null,
+  promoDiscount: number,
+) {
+  const { data: items, error: itemsError } = await admin.from('order_items')
+    .select('product_id, quantity, unit_price')
+    .eq('order_id', orderId);
+  if (itemsError) throw itemsError;
+  if (!items?.length) throw new Error('The order does not contain any seller items.');
+
+  const productIds = [...new Set(items.map((item) => item.product_id as string))];
+  const { data: products, error: productsError } = await admin.from('products')
+    .select('id, store_id')
+    .in('id', productIds);
+  if (productsError) throw productsError;
+  const productsById = new Map((products || []).map((product) => [product.id as string, product]));
+  if (productsById.size !== productIds.length) {
+    throw new Error('One or more order items are no longer linked to a store.');
+  }
+
+  const storeIds = [...new Set((products || []).map((product) => product.store_id as string))];
+  if (!storeIds.length) throw new Error('The order does not contain any seller items.');
+  const [
+    { data: stores, error: storesError },
+    { data: subaccounts, error: subaccountsError },
+  ] = await Promise.all([
+    admin.from('stores').select('id, name, owner_id').in('id', storeIds),
+    admin.from('store_monnify_subaccounts').select('store_id, sub_account_code').in('store_id', storeIds),
+  ]);
+  if (storesError) throw storesError;
+  if (subaccountsError) throw subaccountsError;
+  const storesById = new Map((stores || []).map((store) => [store.id as string, store]));
+  const subaccountsByStore = new Map((subaccounts || []).map((subaccount) => [
+    subaccount.store_id as string,
+    subaccount.sub_account_code as string,
+  ]));
+  const amountsByStore = new Map<string, number>();
+
+  for (const item of items) {
+    const product = productsById.get(item.product_id as string);
+    if (!product) throw new Error('An order item is no longer linked to a product.');
+    const storeId = product.store_id as string;
+    const lineAmount = Number(item.quantity) * Number(item.unit_price);
+    if (!Number.isFinite(lineAmount) || lineAmount < 0) {
+      throw new Error('An order item has an invalid seller amount.');
+    }
+    amountsByStore.set(storeId, (amountsByStore.get(storeId) || 0) + lineAmount);
+  }
+
+  const missingStores: string[] = [];
+  const splits: StoreSplit[] = [];
+  for (const [storeId, subtotal] of amountsByStore.entries()) {
+    const store = storesById.get(storeId);
+    if (!store?.owner_id) throw new Error('A store is missing its seller account.');
+    const amount = Math.round(Math.max(
+      0,
+      subtotal - (storeId === promoStoreId ? promoDiscount : 0),
+    ) * 100) / 100;
+    if (amount === 0) continue;
+
+    const subAccountCode = subaccountsByStore.get(storeId);
+    if (!subAccountCode) {
+      missingStores.push(store.name as string || storeId);
+      continue;
+    }
+    splits.push({
+      storeId,
+      beneficiaryId: store.owner_id as string,
+      subAccountCode,
+      amount,
+    });
+  }
+  if (missingStores.length) {
+    throw new Error(`Monnify seller subaccounts are not configured for: ${missingStores.join(', ')}.`);
+  }
+
+  const totalSplit = splits.reduce((sum, split) => sum + split.amount, 0);
+  if (totalSplit <= 0 || totalSplit > orderTotal + 0.01) {
+    throw new Error('Seller split amounts do not match the order total.');
+  }
+
+  const { error: saveError } = await admin.from('monnify_order_splits').upsert(
+    splits.map((split) => ({
+      order_id: orderId,
+      store_id: split.storeId,
+      beneficiary_id: split.beneficiaryId,
+      sub_account_code: split.subAccountCode,
+      amount: split.amount,
+    })),
+    { onConflict: 'order_id,store_id' },
+  );
+  if (saveError) throw saveError;
+
+  return splits.map((split) => ({
+    subAccountCode: split.subAccountCode,
+    splitAmount: split.amount,
+    feeBearer: false,
+  }));
 }
 
 Deno.serve(async (request) => {
@@ -71,26 +182,8 @@ Deno.serve(async (request) => {
         return respond({ error: 'Choose a supported Monnify payment method.' }, 400);
       }
       const returnUrl = payload.return_url || 'getbuy://monnify-return';
-      const isBrowserReturnUrl = returnUrl === 'browser';
-      let isNativeReturnUrl = false;
-      let isExpoGoReturnUrl = false;
-      if (!isBrowserReturnUrl) {
-        let parsedReturnUrl: URL;
-        try {
-          parsedReturnUrl = new URL(returnUrl);
-        } catch {
-          return respond({ error: 'The app return URL is invalid.' }, 400);
-        }
-        isNativeReturnUrl = parsedReturnUrl.protocol === 'getbuy:'
-          && ((parsedReturnUrl.hostname === 'monnify-return'
-            && (parsedReturnUrl.pathname === '' || parsedReturnUrl.pathname === '/'))
-            || (!parsedReturnUrl.hostname && parsedReturnUrl.pathname === '/monnify-return'));
-        isExpoGoReturnUrl = ['exp:', 'exps:'].includes(parsedReturnUrl.protocol)
-          && Boolean(parsedReturnUrl.hostname)
-          && parsedReturnUrl.pathname === '/--/monnify-return';
-        if ((!isNativeReturnUrl && !isExpoGoReturnUrl) || parsedReturnUrl.search || parsedReturnUrl.hash) {
-          return respond({ error: 'The app return URL is not supported.' }, 400);
-        }
+      if (!parseMonnifyReturnTarget(returnUrl)) {
+        return respond({ error: 'The payment return link is not supported. Update GetBuy and try again.' }, 400);
       }
       if (cartItems.length > 100) return respond({ error: 'This cart has too many items.' }, 400);
       if (!['morning', 'afternoon', 'evening'].includes(payload.delivery_slot || '')) {
@@ -133,29 +226,18 @@ Deno.serve(async (request) => {
         return respond({ error: 'Choose a supported Monnify payment method.' }, 400);
       }
       const returnUrl = payload.return_url || 'getbuy://monnify-return';
-      const isBrowserReturnUrl = returnUrl === 'browser';
-      let isNativeReturnUrl = false;
-      let isExpoGoReturnUrl = false;
-      if (!isBrowserReturnUrl) {
-        let parsedReturnUrl: URL;
-        try {
-          parsedReturnUrl = new URL(returnUrl);
-        } catch {
-          return respond({ error: 'The app return URL is invalid.' }, 400);
-        }
-        isNativeReturnUrl = parsedReturnUrl.protocol === 'getbuy:'
-          && ((parsedReturnUrl.hostname === 'monnify-return'
-            && (parsedReturnUrl.pathname === '' || parsedReturnUrl.pathname === '/'))
-            || (!parsedReturnUrl.hostname && parsedReturnUrl.pathname === '/monnify-return'));
-        isExpoGoReturnUrl = ['exp:', 'exps:'].includes(parsedReturnUrl.protocol)
-          && Boolean(parsedReturnUrl.hostname)
-          && parsedReturnUrl.pathname === '/--/monnify-return';
-        if ((!isNativeReturnUrl && !isExpoGoReturnUrl) || parsedReturnUrl.search || parsedReturnUrl.hash) {
-          return respond({ error: 'The app return URL is not supported.' }, 400);
-        }
+      if (!parseMonnifyReturnTarget(returnUrl)) {
+        return respond({ error: 'The payment return link is not supported. Update GetBuy and try again.' }, 400);
       }
 
       try {
+        const incomeSplitConfig = await prepareStoreSplits(
+          admin,
+          order.id,
+          Number(order.total),
+          order.promo_store_id,
+          Number(order.promo_discount || 0),
+        );
         const { data: profile, error: profileError } = await admin.from('profiles')
           .select('full_name').eq('id', userData.user.id).maybeSingle();
         if (profileError) throw profileError;
@@ -176,12 +258,16 @@ Deno.serve(async (request) => {
             contractCode: env.contractCode,
             redirectUrl: redirectUrl.toString(),
             paymentMethods: [payload.payment_method === 'bank_transfer' ? 'ACCOUNT_TRANSFER' : 'CARD'],
+            incomeSplitConfig,
           }),
         });
         const transaction = await response.json();
         const checkoutUrl = transaction?.responseBody?.checkoutUrl;
         if (!response.ok || transaction.requestSuccessful !== true || typeof checkoutUrl !== 'string') {
-          throw new Error('Monnify could not start checkout.');
+          const providerMessage = [transaction?.responseMessage, transaction?.responseBody?.message]
+            .filter((message): message is string => typeof message === 'string' && message.trim().length > 0)
+            .join(': ');
+          throw new Error(`Monnify checkout initialization failed (${response.status})${providerMessage ? `: ${providerMessage}` : '.'}`);
         }
         return respond({ order_id: order.id, payment_reference: order.payment_reference, checkout_url: checkoutUrl });
       } catch (error) {
