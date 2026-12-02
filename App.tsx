@@ -151,6 +151,7 @@ type SellerOrderItem = {
   unit: string;
   blendingRequested: boolean;
   blendingFee: number;
+  blendingNote: string;
   substitutionStatus?: string;
 };
 type SellerOrder = {
@@ -416,6 +417,7 @@ type Product = {
   blendingFee?: number;
   blendingRequested?: boolean;
   blendingFeeApplied?: number;
+  blendingNote?: string;
   substitutionOffer?: { status: string; product: Product };
 };
 type ProductVariant = {
@@ -439,6 +441,7 @@ type CartLine = {
   variant?: ProductVariant;
   customQuantity: boolean;
   blendingRequested: boolean;
+  blendingNote: string;
 };
 type BulkProductDraft = {
   id: string;
@@ -1659,10 +1662,13 @@ function AppContent() {
               const existing = restoredByKey.get(key);
               restoredByKey.set(key, existing
                 ? { ...existing, quantity: existing.quantity + 1 }
-                : { key, product: entry, quantity: 1, customQuantity: false, blendingRequested: false });
+                : { key, product: entry, quantity: 1, customQuantity: false, blendingRequested: false, blendingNote: '' });
               if (existing) existing.blendingRequested ??= false;
             });
-            restoredByKey.forEach((line) => { line.blendingRequested ??= false; });
+            restoredByKey.forEach((line) => {
+              line.blendingRequested ??= false;
+              line.blendingNote ??= '';
+            });
             const restoredCart = [...restoredByKey.values()];
             setCart(restoredCart);
             setSelectedCartKeys(new Set(restoredCart.map((line) => line.key)));
@@ -2836,7 +2842,7 @@ function AppContent() {
       const ids = orderRows.map((order) => order.id);
       const { data: itemRows, error: itemError } = await supabase
         .from('order_items')
-        .select('id, order_id, product_id, quantity, unit_price, variant_id, variant_label, unit_snapshot, custom_quantity, blending_requested, blending_fee')
+        .select('id, order_id, product_id, quantity, unit_price, variant_id, variant_label, unit_snapshot, custom_quantity, blending_requested, blending_fee, blending_note')
         .in('order_id', ids);
       if (itemError) throw itemError;
       const { data: fulfillmentRows, error: fulfillmentError } = await supabase.rpc('get_buyer_delivery_fulfillments', {
@@ -2945,6 +2951,7 @@ function AppContent() {
             orderCustomQuantity: item.custom_quantity === true,
             blendingRequested: item.blending_requested === true,
             blendingFeeApplied: Number(item.blending_fee || 0),
+            blendingNote: item.blending_note || '',
             storeId: product?.store_id,
             name: `${product?.name || 'Product no longer available'}${item.variant_label ? ` · ${item.variant_label}` : ''}`,
             store: product ? storesById.get(product.store_id) || 'Local seller' : '',
@@ -3130,7 +3137,7 @@ function AppContent() {
           .map((row) => [row.order_id, { code: row.promo_code, discount: Number(row.promo_discount) }]),
       );
       const { data: itemRows, error: itemError } = orderIds.length
-        ? await supabase.from('order_items')        .select('id, order_id, product_id, quantity, unit_price, variant_id, variant_label, unit_snapshot, custom_quantity, blending_requested, blending_fee').in('order_id', orderIds)
+        ? await supabase.from('order_items')        .select('id, order_id, product_id, quantity, unit_price, variant_id, variant_label, unit_snapshot, custom_quantity, blending_requested, blending_fee, blending_note').in('order_id', orderIds)
         : { data: [], error: null };
       if (itemError) throw itemError;
       const itemIds = (itemRows || []).map((item) => item.id);
@@ -3164,6 +3171,7 @@ function AppContent() {
           unitPrice: Number(item.unit_price),
           blendingRequested: item.blending_requested === true,
           blendingFee: Number(item.blending_fee || 0),
+          blendingNote: item.blending_note || '',
           substitutionStatus: offerStatuses.get(item.id),
         })),
         status: order.status,
@@ -3907,7 +3915,15 @@ function AppContent() {
     }
     setPromoDiscount(0);
     setPromoMessage('');
-    const line: CartLine = { key, product, quantity, variant: selectedVariant, customQuantity, blendingRequested };
+    const line: CartLine = {
+      key,
+      product,
+      quantity,
+      variant: selectedVariant,
+      customQuantity,
+      blendingRequested,
+      blendingNote: '',
+    };
     setCart((current) => current.some((item) => item.key === key)
       ? current.map((item) => item.key === key ? { ...item, quantity: item.quantity + quantity } : item)
       : [...current, line]);
@@ -3969,10 +3985,20 @@ function AppContent() {
 
   const toggleCartLineBlending = (lineKey: string) => {
     setCart((current) => current.map((line) => line.key === lineKey
-      ? { ...line, blendingRequested: !line.blendingRequested }
+      ? {
+        ...line,
+        blendingRequested: !line.blendingRequested,
+        blendingNote: line.blendingRequested ? '' : line.blendingNote,
+      }
       : line));
     setPromoDiscount(0);
     setPromoMessage('');
+  };
+
+  const updateCartLineBlendingNote = (lineKey: string, blendingNote: string) => {
+    setCart((current) => current.map((line) => line.key === lineKey
+      ? { ...line, blendingNote: blendingNote.slice(0, 240) }
+      : line));
   };
 
   const saveCartLineForLater = async (line: CartLine) => {
@@ -4313,6 +4339,7 @@ function AppContent() {
           variant: selectedVariant,
           customQuantity: item.orderCustomQuantity ?? true,
           blendingRequested: false,
+          blendingNote: '',
           product: {
             id: product.id,
             storeId: product.store_id,
@@ -5393,6 +5420,7 @@ function AppContent() {
       variant_id: line.variant?.id || null,
       quantity: line.quantity,
       blending_requested: line.blendingRequested,
+      blending_note: line.blendingRequested ? line.blendingNote.trim() : '',
     }));
     if (cartItems.length === 0 || cartItems.some((item) => !item.product_id)) {
       setAuthError('Select at least one valid cart item before placing the order.');
@@ -7203,6 +7231,9 @@ function AppContent() {
                       <Text style={styles.sellerSubstitutionStatus}>
                         Buyer requested blending · {formatCurrency(item.blendingFee)} per unit
                       </Text>
+                    ) : null}
+                    {item.blendingRequested && item.blendingNote ? (
+                      <Text style={styles.sellerSubstitutionStatus}>Preparation note: {item.blendingNote}</Text>
                     ) : null}
                     {item.substitutionStatus === 'pending'
                       ? <Text style={styles.sellerSubstitutionStatus}>Waiting for buyer approval</Text>
@@ -9715,23 +9746,38 @@ function AppContent() {
                     <Text style={styles.productName}>{product.name}{line.variant ? ` · ${line.variant.name}` : ''}</Text>
                     <Text style={styles.productStore}>{product.store}</Text>
                     {product.blendingAvailable ? (
-                      <Pressable
-                        accessibilityRole="switch"
-                        accessibilityState={{ checked: line.blendingRequested }}
-                        onPress={() => toggleCartLineBlending(line.key)}
-                        style={styles.cartBlendingOption}
-                      >
-                        <Text style={styles.cartBlendingLabel}>
-                          {line.blendingRequested
-                            ? `Blending requested · ${Number(product.blendingFee || 0) > 0 ? `${formatCurrency(Number(product.blendingFee))} per unit` : 'no extra charge'}`
-                            : 'Request blending'}
-                        </Text>
-                        <View style={[styles.sellerAvailabilityPill, line.blendingRequested && styles.sellerAvailabilityPillOn]}>
-                          <Text style={[styles.sellerAvailabilityPillText, line.blendingRequested && styles.sellerAvailabilityPillTextOn]}>
-                            {line.blendingRequested ? '✓ YES' : 'NO'}
+                      <>
+                        <Pressable
+                          accessibilityRole="switch"
+                          accessibilityState={{ checked: line.blendingRequested }}
+                          onPress={() => toggleCartLineBlending(line.key)}
+                          style={styles.cartBlendingOption}
+                        >
+                          <Text style={styles.cartBlendingLabel}>
+                            {line.blendingRequested
+                              ? `Blending requested · ${Number(product.blendingFee || 0) > 0 ? `${formatCurrency(Number(product.blendingFee))} per unit` : 'no extra charge'}`
+                              : 'Request blending'}
                           </Text>
-                        </View>
-                      </Pressable>
+                          <View style={[styles.sellerAvailabilityPill, line.blendingRequested && styles.sellerAvailabilityPillOn]}>
+                            <Text style={[styles.sellerAvailabilityPillText, line.blendingRequested && styles.sellerAvailabilityPillTextOn]}>
+                              {line.blendingRequested ? '✓ YES' : 'NO'}
+                            </Text>
+                          </View>
+                        </Pressable>
+                        {line.blendingRequested ? (
+                          <TextInput
+                            accessibilityLabel={`Preparation note for ${product.name}`}
+                            maxLength={240}
+                            multiline
+                            onChangeText={(value) => updateCartLineBlendingNote(line.key, value)}
+                            placeholder="Optional note for the seller (e.g. grind finely)"
+                            placeholderTextColor="#8193A8"
+                            style={styles.cartPreparationNote}
+                            textAlignVertical="top"
+                            value={line.blendingNote}
+                          />
+                        ) : null}
+                      </>
                     ) : null}
                     <Text style={styles.cartLineTotal}>{formatCurrency(unitPrice * line.quantity)}</Text>
                     <View style={styles.cartItemActions}>
@@ -10339,6 +10385,9 @@ function AppContent() {
                   <Text style={styles.substitutionOfferText}>
                     Blending requested · {formatCurrency(Number(item.blendingFeeApplied || 0))} per unit
                   </Text>
+                ) : null}
+                {item.blendingRequested && item.blendingNote ? (
+                  <Text style={styles.substitutionOfferText}>Preparation note: {item.blendingNote}</Text>
                 ) : null}
                 {item.substitutionOffer ? (
                   item.substitutionOffer.status === 'pending' ? (
@@ -11546,6 +11595,7 @@ const styles = StyleSheet.create({
   blendingOptionRow: { alignItems: 'center', backgroundColor: '#F2F8F4', borderColor: '#B9DBC5', borderRadius: 13, borderWidth: 1, flexDirection: 'row', justifyContent: 'space-between', marginTop: 16, padding: 13 },
   cartBlendingOption: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginTop: 8, maxWidth: 300 },
   cartBlendingLabel: { color: '#0F6B46', flex: 1, fontSize: 11, fontWeight: '700', marginRight: 8 },
+  cartPreparationNote: { backgroundColor: '#FFF', borderColor: '#C9DBF3', borderRadius: 9, borderWidth: 1, color: '#1B2B40', fontSize: 12, lineHeight: 18, marginTop: 8, minHeight: 64, padding: 9 },
   storefrontLink: { color: '#0F3D6E', fontWeight: '700', textDecorationLine: 'underline' },
   storefrontHeader: { alignItems: 'flex-start', backgroundColor: '#F2F7FF', borderColor: '#D6E4F2', borderRadius: 18, borderWidth: 1, marginTop: 16, padding: 18 },
   storefrontIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 24, height: 48, justifyContent: 'center', width: 48 },

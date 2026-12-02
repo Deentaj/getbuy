@@ -155,7 +155,13 @@ Deno.serve(async (request) => {
       order_id?: string;
       delivery_address?: string;
       product_ids?: string[];
-      cart_items?: Array<{ product_id: string; variant_id?: string | null; quantity: number; blending_requested?: boolean }>;
+      cart_items?: Array<{
+        product_id: string;
+        variant_id?: string | null;
+        quantity: number;
+        blending_requested?: boolean;
+        blending_note?: string;
+      }>;
       payment_method?: string;
       delivery_slot?: string;
       promo_code?: string | null;
