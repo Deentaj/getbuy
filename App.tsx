@@ -1166,6 +1166,14 @@ function getCartPickupCount(lines: CartLine[]) {
   )).size;
 }
 
+function isKubwaDeliveryAddress(address: string) {
+  return address.toLowerCase().includes('kubwa');
+}
+
+function getDeliveryFee(address: string) {
+  return isKubwaDeliveryAddress(address) ? 1000 : 2000;
+}
+
 function getCartCount(lines: CartLine[]) {
   return lines.length;
 }
@@ -5502,7 +5510,7 @@ function AppContent() {
         setOrders((current) => current.map((item) => item.dbId === order.dbId
           ? { ...approvedOrder, paymentSimulated: true }
           : item));
-        setPaymentCheckMessage('Your road-route delivery fees are confirmed. Choose a simulated payment result below. No money will move.');
+        setPaymentCheckMessage('Your fixed delivery fees are confirmed. Choose a simulated payment result below. No money will move.');
         setScreen('tracking');
         return;
       }
@@ -7486,7 +7494,7 @@ function AppContent() {
             </View>
           </View>
           <Text style={styles.riderEarningsNote}>Monnify transfers processing: {riderPayoutSummary ? formatCurrency(riderPayoutSummary.transfer_processing) : '—'}</Text>
-          <Text style={styles.riderEarningsNote}>Rider earnings are ₦200/km from each store pickup to the buyer. Monnify transfers start after the buyer confirms receipt; cash orders require remittance confirmation.</Text>
+          <Text style={styles.riderEarningsNote}>Rider earnings match the fixed delivery fees for each pickup. Monnify transfers start after the buyer confirms receipt; cash orders require remittance confirmation.</Text>
         </View>
 
         {deliveryTab === 'assignments' ? (
@@ -9630,7 +9638,9 @@ function AppContent() {
 
   if (screen === 'cart') {
     const cartSubtotal = getCartSubtotal(selectedCartLines);
-    const cartDeliveryFee = 0;
+    const cartDeliveryFee = selectedCartLines.length
+      ? getDeliveryFee(location) * getCartPickupCount(selectedCartLines)
+      : 0;
     const cartServiceFees = 200;
     const cartTotal = selectedCartLines.length
       ? Math.max(0, cartSubtotal - promoDiscount) + cartDeliveryFee + cartServiceFees
@@ -9769,7 +9779,7 @@ function AppContent() {
                 <Text style={styles.cartSummaryTotalLabel}>Total</Text>
                 <Text style={styles.cartSummaryTotalAmount}>{formatCurrency(cartTotal)}</Text>
               </View>
-              <Text style={styles.cartSummaryHint}>Delivery is calculated from road-route distance at ₦200/km for each store pickup. You’ll see the exact fee before paying.</Text>
+              <Text style={styles.cartSummaryHint}>A fixed delivery fee is charged for each pickup location and is based on your delivery area.</Text>
             </View>
           </>
         )}
@@ -9794,7 +9804,7 @@ function AppContent() {
   if (screen === 'checkout') {
     const checkoutSubtotal = getCartSubtotal(selectedCartLines);
     const checkoutFulfillmentCount = getCartPickupCount(selectedCartLines);
-    const deliveryFee = 0;
+    const deliveryFee = getDeliveryFee(location) * Math.max(1, checkoutFulfillmentCount);
     const bookingFee = 100;
     const roadDevelopmentLevy = 100;
     const checkoutTotal = Math.max(0, checkoutSubtotal - promoDiscount) + deliveryFee + bookingFee + roadDevelopmentLevy;
@@ -9933,8 +9943,8 @@ function AppContent() {
               ))}
             </View>
             <View style={styles.featureCard}>
-              <Text style={styles.productName}>Distance-based delivery & dispatch</Text>
-              <Text style={styles.productStore}>Delivery is calculated at ₦200/km from each store pickup to your address. The exact route fee and total are shown on your order before payment. One verified, available rider covering all pickup areas can claim the order after all sellers prepare it.</Text>
+              <Text style={styles.productName}>Fixed delivery & dispatch</Text>
+              <Text style={styles.productStore}>Delivery is {formatCurrency(getDeliveryFee(location))} per pickup location. Pay once; sellers are notified after payment, and one verified, available rider covering all pickup areas can claim the order after all sellers prepare it.</Text>
               {promoDiscount > 0 ? (
                 <SecondaryButton
                   label={`Remove promo ${promoCode} · ${formatCurrency(promoDiscount)} off`}
@@ -9977,10 +9987,10 @@ function AppContent() {
                 <View style={styles.checkoutFeeCopy}>
                   <Text style={styles.checkoutCostLabel}>Delivery fee</Text>
                   <Text style={styles.checkoutFeeHint}>
-                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · road route at ₦200/km
+                    {checkoutFulfillmentCount} pickup {checkoutFulfillmentCount === 1 ? 'location' : 'locations'} · {formatCurrency(getDeliveryFee(location))} each
                   </Text>
                 </View>
-                <Text style={styles.checkoutCostValue}>Calculated before payment</Text>
+                <Text style={styles.checkoutCostValue}>{formatCurrency(deliveryFee)}</Text>
               </View>
               <View style={styles.checkoutCostRow}>
                 <Text style={styles.checkoutCostLabel}>Service fee</Text>
@@ -9991,10 +10001,10 @@ function AppContent() {
                 <Text style={styles.checkoutCostValue}>{formatCurrency(roadDevelopmentLevy)}</Text>
               </View>
               <View style={[styles.checkoutCostRow, styles.checkoutGrandTotal]}>
-                <Text style={styles.checkoutGrandTotalLabel}>Items + service estimate</Text>
+                <Text style={styles.checkoutGrandTotalLabel}>Current estimate</Text>
                 <Text style={styles.checkoutGrandTotalValue}>{formatCurrency(checkoutTotal)}</Text>
               </View>
-              <Text style={styles.checkoutFeeHint}>This estimate excludes delivery. Place the order to calculate road-route fees; review the final total before paying. Sellers are notified after payment succeeds, and riders see the order after all sellers mark it ready.</Text>
+              <Text style={styles.checkoutFeeHint}>The total is fixed before payment. Sellers are notified after payment succeeds; riders see the order after all sellers mark it ready.</Text>
             </View>
             {usePaymentSimulator ? (
               <View style={styles.paymentSetupNotice}>
@@ -10214,7 +10224,7 @@ function AppContent() {
                 </Pressable>
                 {role === 'buyer' && order.deliveryFulfillments.length ? (
                   <View style={styles.featureCard}>
-                    <Text style={styles.productName}>Pickup locations and road-route fees · ₦200/km per store</Text>
+                    <Text style={styles.productName}>Pickup locations and fixed delivery fees</Text>
                     {order.deliveryFulfillments.map((fulfillment) => (
                       <View key={fulfillment.id} style={styles.deliveryFeeSummaryRow}>
                         <View style={styles.productCopy}>
@@ -10224,7 +10234,7 @@ function AppContent() {
                               ? `Rider · ${fulfillment.riderName} · ${fulfillment.status.replace(/_/g, ' ')}`
                               : fulfillment.status === 'approved'
                                 ? order.paymentStatus === 'pending'
-                                  ? `Road-route fee · ${formatCurrency(fulfillment.offeredFee || fulfillment.recommendedFee)} · ready for payment`
+                                  ? `Fixed delivery fee · ${formatCurrency(fulfillment.offeredFee || fulfillment.recommendedFee)} · ready for payment`
                                   : 'Waiting for seller to prepare the order'
                                 : fulfillment.status.replace(/_/g, ' ')}
                           </Text>

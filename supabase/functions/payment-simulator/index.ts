@@ -1,6 +1,5 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { createServerErrorId, logServerError } from '../_shared/server-errors.ts';
-import { calculateAndSaveOrderDeliveryFees } from '../_shared/delivery-routing.ts';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -93,18 +92,6 @@ Deno.serve(async (request) => {
       });
       if (orderError) throw orderError;
       if (typeof orderId !== 'string' || !orderId) throw new Error('GetBuy could not create the test order.');
-      try {
-        await calculateAndSaveOrderDeliveryFees(
-          admin,
-          orderId,
-          payload.delivery_address.trim(),
-          requiredSetting('GOOGLE_MAPS_ROUTES_API_KEY'),
-        );
-      } catch (routeError) {
-        const { error: cancelError } = await admin.rpc('admin_cancel_unpaid_monnify_order', { p_order_id: orderId });
-        if (cancelError) console.error('Unable to release stock after delivery route calculation failed.', cancelError);
-        throw routeError;
-      }
       const { error: prepareError } = await admin.rpc('admin_prepare_payment_simulation', {
         p_order_id: orderId,
         p_buyer_id: userData.user.id,
@@ -114,7 +101,7 @@ Deno.serve(async (request) => {
         if (cancelError) console.error('Unable to release stock for failed payment simulation setup.', cancelError);
         throw prepareError;
       }
-      return respond({ order_id: orderId, awaiting_delivery_fees: true });
+      return respond({ order_id: orderId });
     }
 
     if (payload.action === 'start_payment') {

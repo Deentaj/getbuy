@@ -1626,7 +1626,7 @@ export default function AdminApp() {
                 {finance.remittances.length === 0 ? <Empty>No cash remittances are awaiting review.</Empty> : null}
               </section>
               <section className="panel">
-                <div className="section-heading"><div><h2>Seller and rider payouts</h2><p>Seller product payments go to linked Monnify subaccounts. Rider fees are ₦200/km from each store pickup to the buyer.</p></div><Status value={`${filtered.payouts.length} due`} /></div>
+                <div className="section-heading"><div><h2>Seller and rider payouts</h2><p>Seller product payments go to linked Monnify subaccounts. Rider fees use the fixed delivery fee for each pickup location.</p></div><Status value={`${filtered.payouts.length} due`} /></div>
                 <p className="finance-warning">Monnify rider transfers start only after the buyer confirms receipt. Transfers still processing must not be paid manually. Cash orders require confirmed rider remittance; seller payouts and exceptions can be handled manually.</p>
                 {filtered.payouts.map((row) => {
                   const buyerAndPaymentConfirmed = row.remittance_status === 'confirmed' || row.remittance_status === 'payment_verified';

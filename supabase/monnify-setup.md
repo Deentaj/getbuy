@@ -2,7 +2,7 @@
 
 GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox; setting the Edge Function secret `MONNIFY_ENVIRONMENT` to `production` switches checkout and verification to Monnify's live API. Production payments can charge real money, so validate the full flow in sandbox before switching. Keep all Monnify credentials in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
 
-1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, `20261129100000_manual_monnify_seller_payouts.sql`, `20261202100000_restore_monnify_vendor_subaccounts.sql`, and `20261202120000_distance_based_rider_payouts.sql`.
+1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, `20261129100000_manual_monnify_seller_payouts.sql`, `20261202100000_restore_monnify_vendor_subaccounts.sql`, `20261202120000_distance_based_rider_payouts.sql`, and `20261202130000_remove_google_route_delivery_pricing.sql`.
 2. Set these secrets for the linked Supabase project using credentials and a contract code from the same Monnify environment:
 
    ```text
@@ -11,7 +11,6 @@ GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox;
    MONNIFY_SECRET_KEY
    MONNIFY_CONTRACT_CODE
    MONNIFY_SOURCE_ACCOUNT_NUMBER
-   GOOGLE_MAPS_ROUTES_API_KEY
    ```
 
    For live checkout, change `MONNIFY_ENVIRONMENT` to `production` and use the live API key, secret key, and contract code. Use the Supabase Dashboard's Edge Function secrets settings or `supabase secrets set` in a private terminal. Do not send the values in chat.
@@ -25,7 +24,7 @@ GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox;
 
 Checkout and payment verification use the configured Monnify environment. Before enabling seller checkout, a super administrator must link each selling store to an existing Monnify subaccount code in **Admin panel → Stores → Monnify vendor subaccounts**. The subaccount must belong to the same Monnify environment as the configured API key and contract code. Orders with a seller that has no linked subaccount cannot start checkout. At payment initialization, GetBuy splits each store's product amount to its linked subaccount, less any seller-funded promo discount; delivery and service fees are excluded from seller splits.
 
-Enable the Google Routes API for the server-side API key and set it as the Supabase Edge Function secret `GOOGLE_MAPS_ROUTES_API_KEY`. At checkout, GetBuy sends each store pickup address and the buyer's delivery address to Google Routes to calculate driving distance. Delivery charges are ₦200 per kilometre for each store-to-buyer route; multi-store routes are summed. The exact delivery charge is calculated on the unpaid order and shown to the buyer before payment. If any address cannot be routed, checkout fails and releases the reserved stock.
+Delivery fees use the existing fixed area policy: ₦1,000 per pickup for delivery addresses containing “Kubwa” and ₦2,000 per pickup otherwise. The total is calculated and shown before payment. No Google Maps API or Google Cloud billing is required.
 
 Automatic rider disbursement requires Monnify to enable disbursements on the merchant account and a funded Monnify wallet. Set `MONNIFY_SOURCE_ACCOUNT_NUMBER` to the authorized source wallet account number. Riders must select their bank from Monnify's bank list and save the bank account that matches their verified account name. GetBuy initiates the rider transfer only after the rider marks delivery complete, the buyer confirms receipt, and Monnify confirms the incoming payment. Transfers are verified against Monnify before GetBuy records them as paid. Keep disbursement notifications enabled for the `monnify-webhook` URL so pending transfers can be reconciled. Cash-on-delivery payouts and failed transfers remain subject to finance review.
 
@@ -48,7 +47,7 @@ The server-side flag is required even in development. Do not enable the simulato
 
 Apply `20261107040000_delivery_photo_proof.sql` to create the private `delivery-proofs` bucket and the rider-only completion RPC. Assigned riders take a photo while an order is in transit; they must upload it before marking delivery complete. Buyers can view the signed photo on the order page before confirming receipt. The photo bucket is private and access is limited to the buyer, assigned rider, and admins.
 
-Sellers receive their product sales net of any seller-funded promo discount through their linked Monnify subaccount. Buyers pay road-route delivery and service fees to GetBuy; rider payouts use the ₦200/km route calculation described above. Orders remain hidden from sellers and riders until payment is verified. The order payout ledger excludes amounts already routed through Monnify splits, avoiding a second manual payout. Cash orders still require an administrator-confirmed rider remittance.
+Sellers receive their product sales net of any seller-funded promo discount through their linked Monnify subaccount. Buyers pay the fixed delivery and service fees to GetBuy. Rider payouts use the fixed delivery fee assigned to each pickup location. Orders remain hidden from sellers and riders until payment is verified. The order payout ledger excludes amounts already routed through Monnify splits, avoiding a second manual payout. Cash orders still require an administrator-confirmed rider remittance.
 
 ## Buyer marketplace features
 
