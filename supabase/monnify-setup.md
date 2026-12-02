@@ -2,7 +2,7 @@
 
 GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox; setting the Edge Function secret `MONNIFY_ENVIRONMENT` to `production` switches checkout and verification to Monnify's live API. Production payments can charge real money, so validate the full flow in sandbox before switching. Keep all Monnify credentials in Supabase Edge Function secrets; never add them to the app, `.env.local`, or source control.
 
-1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, `20261129100000_manual_monnify_seller_payouts.sql`, `20261202100000_restore_monnify_vendor_subaccounts.sql`, `20261202120000_distance_based_rider_payouts.sql`, `20261202130000_remove_google_route_delivery_pricing.sql`, and `20261202173000_blending_preparation_notes.sql`.
+1. Apply the database migrations, including `20261107010000_monnify_test_payments.sql`, `20261119120000_monnify_store_split_payments.sql`, `20261129100000_manual_monnify_seller_payouts.sql`, `20261202100000_restore_monnify_vendor_subaccounts.sql`, `20261202120000_distance_based_rider_payouts.sql`, `20261202130000_remove_google_route_delivery_pricing.sql`, `20261202173000_blending_preparation_notes.sql`, and `20261202192300_fix_order_progress_notification_status_cast.sql`.
 2. Set these secrets for the linked Supabase project using credentials and a contract code from the same Monnify environment:
 
    ```text
