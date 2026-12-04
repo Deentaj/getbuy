@@ -16,6 +16,7 @@ import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from './legal/terms';
 import { decodeAndValidateImage } from './supabase/functions/_shared/image-validation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  AppState,
   ActivityIndicator,
   Animated,
   Image,
@@ -231,6 +232,18 @@ type SellerPayoutSummary = {
   awaiting_reconciliation: number;
   ready_for_payout: number;
   paid_to_date: number;
+};
+type SellerMonnifySettlement = {
+  split_id: string;
+  order_id: string;
+  store_name: string;
+  amount: number;
+  payment_reference: string | null;
+  buyer_paid_at: string | null;
+  split_status: string;
+  settlement_status: string;
+  settlement_reference: string | null;
+  settlement_confirmed_at: string | null;
 };
 type RiderPayoutSummary = {
   earned_today: number;
@@ -1420,6 +1433,7 @@ function AppContent() {
   const [payoutHistory, setPayoutHistory] = useState<PayoutHistoryItem[]>([]);
   const [riderHistory, setRiderHistory] = useState<RiderHistoryItem[]>([]);
   const [sellerPayoutSummary, setSellerPayoutSummary] = useState<SellerPayoutSummary | null>(null);
+  const [sellerMonnifySettlements, setSellerMonnifySettlements] = useState<SellerMonnifySettlement[]>([]);
   const [riderPayoutSummary, setRiderPayoutSummary] = useState<RiderPayoutSummary | null>(null);
   const [deliveryTab, setDeliveryTab] = useState<'assignments' | 'completed'>('assignments');
   const [dashboardNotice, setDashboardNotice] = useState('');
@@ -1608,6 +1622,24 @@ function AppContent() {
   useEffect(() => {
     const timer = setTimeout(() => setShowSplash(false), 1700);
     return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    let previousState = AppState.currentState;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (previousState === 'background' && nextState === 'active') {
+        setShowSplash(true);
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(() => setShowSplash(false), 1700);
+      }
+      previousState = nextState;
+    });
+
+    return () => {
+      subscription.remove();
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   useEffect(() => {
@@ -3451,6 +3483,25 @@ function AppContent() {
     };
     loadSellerPayoutSummary().catch((error: unknown) => {
       if (active) setDashboardNotice(getErrorMessage(error, 'Unable to load seller payout balance.'));
+    });
+    return () => { active = false; };
+  }, [currentUserId, isHydrated, isSupabaseConfigured, role, screen]);
+
+  useEffect(() => {
+    if (!isHydrated || !isSupabaseConfigured || !currentUserId || role !== 'seller' || screen !== 'sellerDashboard') return;
+    let active = true;
+    setSellerMonnifySettlements([]);
+    const loadSellerMonnifySettlements = async () => {
+      const { data, error } = await supabase.rpc('get_my_monnify_seller_settlements');
+      if (error) throw error;
+      if (!active) return;
+      setSellerMonnifySettlements(((data || []) as SellerMonnifySettlement[]).map((item) => ({
+        ...item,
+        amount: Number(item.amount),
+      })));
+    };
+    loadSellerMonnifySettlements().catch((error: unknown) => {
+      if (active) setDashboardNotice(getErrorMessage(error, 'Unable to load Monnify seller settlements.'));
     });
     return () => { active = false; };
   }, [currentUserId, isHydrated, isSupabaseConfigured, role, screen]);
@@ -7382,7 +7433,39 @@ function AppContent() {
               <Text style={styles.sellerBalanceDetailLabel}>Paid to date</Text>
             </View>
           </View>
-          <Text style={styles.sellerBalanceNote}>On successful payment, seller product amounts are routed to each store’s linked Monnify subaccount, net of seller-funded promo discounts. Delivery and service fees are paid separately to GetBuy.</Text>
+          <Text style={styles.sellerBalanceNote}>On successful payment, seller product amounts are routed to each store’s linked Monnify subaccount, net of seller-funded promo discounts. Buyer payment verification does not confirm the seller’s bank settlement; check the Monnify settlement details below.</Text>
+        </View>
+        <View style={styles.sellerReviewsCard}>
+          <Text style={styles.sellerSectionTitle}>Monnify seller settlements</Text>
+          <Text style={styles.sellerEmptyText}>A buyer payment can be verified before Monnify confirms settlement to your account.</Text>
+          {sellerMonnifySettlements.length === 0
+            ? <Text style={styles.sellerEmptyText}>No Monnify seller payments to show yet.</Text>
+            : sellerMonnifySettlements.map((settlement) => {
+              const isSettled = settlement.settlement_status === 'settled';
+              const statusLabel = settlement.split_status !== 'paid'
+                ? 'Waiting for buyer payment'
+                : isSettled
+                  ? 'Settled by Monnify'
+                  : 'Buyer paid · Awaiting Monnify confirmation';
+              return (
+                <View key={settlement.split_id} style={styles.sellerReviewRow}>
+                  <Text style={styles.sellerOrderItem}>
+                    Order #{settlement.order_id.slice(0, 8).toUpperCase()} · {settlement.store_name}
+                  </Text>
+                  <Text style={styles.sellerSettlementAmount}>
+                    {formatCurrency(settlement.amount)} · {statusLabel}
+                  </Text>
+                  {settlement.buyer_paid_at ? (
+                    <Text style={styles.sellerReviewDate}>
+                      Buyer payment verified {new Date(settlement.buyer_paid_at).toLocaleDateString()}
+                    </Text>
+                  ) : null}
+                  {settlement.settlement_reference ? (
+                    <Text style={styles.sellerReviewDate}>Monnify settlement reference: {settlement.settlement_reference}</Text>
+                  ) : null}
+                </View>
+              );
+            })}
         </View>
         <View style={styles.sellerReviewsCard}>
           <Text style={styles.sellerSectionTitle}>Recent store reviews</Text>
@@ -11509,6 +11592,7 @@ const styles = StyleSheet.create({
   sellerBalanceNote: { color: '#C9DFFF', fontSize: 10, lineHeight: 15, marginTop: 12 },
   sellerReviewsCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 16, borderWidth: 1, marginTop: 16, padding: 14 },
   sellerReviewRow: { borderTopColor: '#E7EEF7', borderTopWidth: 1, marginTop: 10, paddingTop: 10 },
+  sellerSettlementAmount: { color: '#143A73', fontSize: 12, fontWeight: '700', lineHeight: 18, marginTop: 4 },
   sellerReviewRating: { color: '#A15C00', fontSize: 13, fontWeight: '800' },
   sellerReviewDate: { color: '#7D91A8', fontSize: 10, marginTop: 4 },
   sellerMetricValue: { color: '#143A73', fontSize: 29, fontWeight: '800' },

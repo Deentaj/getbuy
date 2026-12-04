@@ -46,6 +46,16 @@ type FinanceData = {
     submitted_at: string;
   }>;
 };
+type MonnifySellerSettlementQueueItem = {
+  split_id: string;
+  order_id: string;
+  seller_name: string;
+  seller_email: string;
+  store_name: string;
+  amount: number;
+  payment_reference: string | null;
+  buyer_paid_at: string | null;
+};
 type StoreRequest = {
   store_id: string;
   store_name: string;
@@ -316,6 +326,9 @@ export default function AdminApp() {
   const [storeSubaccountDrafts, setStoreSubaccountDrafts] = useState<Record<string, string>>({});
   const [riderRequests, setRiderRequests] = useState<RiderRequest[]>([]);
   const [finance, setFinance] = useState<FinanceData>({ collection_account: null, payouts: [], remittances: [] });
+  const [sellerSettlementQueue, setSellerSettlementQueue] = useState<MonnifySellerSettlementQueueItem[]>([]);
+  const [sellerSettlementReferences, setSellerSettlementReferences] = useState<Record<string, string>>({});
+  const [sellerSettlementNotice, setSellerSettlementNotice] = useState('');
   const [supportIssues, setSupportIssues] = useState<SupportIssue[]>([]);
   const [supportEmails, setSupportEmails] = useState<SupportEmailSummary[]>([]);
   const [selectedSupportEmailUid, setSelectedSupportEmailUid] = useState<number | null>(null);
@@ -374,6 +387,9 @@ export default function AdminApp() {
       setStoreSubaccountDrafts({});
       setRiderRequests([]);
       setFinance({ collection_account: null, payouts: [], remittances: [] });
+      setSellerSettlementQueue([]);
+      setSellerSettlementReferences({});
+      setSellerSettlementNotice('');
       setSupportIssues([]);
       setSupportEmails([]);
       setSelectedSupportEmailUid(null);
@@ -467,6 +483,7 @@ export default function AdminApp() {
         { data: storeSubaccountData, error: storeSubaccountError },
         { data: riderData, error: riderError },
         { data: financeData, error: financeError },
+        { data: sellerSettlementData, error: sellerSettlementError },
         { data: riderTransferData, error: riderTransferError },
         { data: issueData, error: issueError },
         { data: cancellationData, error: cancellationError },
@@ -486,6 +503,7 @@ export default function AdminApp() {
           : Promise.resolve({ data: null, error: null }),
         canManageAccounts ? supabase.rpc('get_rider_verification_queue') : Promise.resolve({ data: null, error: null }),
         canHandleFinance ? supabase.rpc('get_admin_finance_dashboard') : Promise.resolve({ data: null, error: null }),
+        canHandleFinance ? supabase.rpc('get_admin_monnify_seller_settlement_queue') : Promise.resolve({ data: null, error: null }),
         canHandleFinance ? supabase.rpc('get_admin_monnify_rider_transfers') : Promise.resolve({ data: null, error: null }),
         canHandleSupport ? supabase.from('order_issues')
           .select('id, order_id, buyer_id, issue_type, description, status, admin_note, created_at')
@@ -507,6 +525,7 @@ export default function AdminApp() {
       if (storeSubaccountError) throw storeSubaccountError;
       if (riderError) throw riderError;
       if (financeError) throw financeError;
+      if (sellerSettlementError) throw sellerSettlementError;
       if (riderTransferError) throw riderTransferError;
       if (issueError) throw issueError;
       if (cancellationError) throw cancellationError;
@@ -584,6 +603,10 @@ export default function AdminApp() {
             : payout;
         }),
       });
+      setSellerSettlementQueue(((sellerSettlementData || []) as MonnifySellerSettlementQueueItem[]).map((item) => ({
+        ...item,
+        amount: Number(item.amount),
+      })));
       setSupportIssues(((issueData || []) as SupportIssue[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
       setCancellationRequests(((cancellationData || []) as CancellationRequest[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
       setRefundRequests(((refundData || []) as RefundRequest[]).map((row) => ({ ...row, buyer_name: buyerNames.get(row.buyer_id) || '' })));
@@ -971,6 +994,37 @@ export default function AdminApp() {
     }
   };
 
+  const confirmSellerSettlement = async (splitId: string) => {
+    const settlementReference = (sellerSettlementReferences[splitId] || '').trim();
+    if (!settlementReference) {
+      setError('Enter the Monnify settlement or statement reference used to verify this settlement.');
+      return;
+    }
+    if (!window.confirm('Confirm only after verifying the seller settlement in Monnify. This records the confirmation and does not send money.')) return;
+
+    setBusyId(splitId);
+    setError('');
+    setSellerSettlementNotice('');
+    try {
+      const { error: settlementError } = await supabase.rpc('admin_confirm_monnify_seller_settlement', {
+        p_split_id: splitId,
+        p_settlement_reference: settlementReference,
+      });
+      if (settlementError) throw settlementError;
+      setSellerSettlementReferences((current) => {
+        const next = { ...current };
+        delete next[splitId];
+        return next;
+      });
+      setSellerSettlementNotice('Seller settlement confirmation recorded. No transfer was initiated.');
+      await loadDashboard();
+    } catch (settlementError: unknown) {
+      setError(messageOf(settlementError));
+    } finally {
+      setBusyId('');
+    }
+  };
+
   const saveCollectionAccount = async () => {
     setError('');
     setCollectionAccountNotice('');
@@ -1081,20 +1135,20 @@ export default function AdminApp() {
   };
 
   const filtered = useMemo(() => {
-    if (!snapshot) return { orders: [], stores: [], products: [], users: [], payouts: [], supportIssues: [], cancellations: [], refunds: [], transactions: [] };
     const query = search.trim().toLowerCase();
     return {
-      orders: snapshot.orders.filter((row) => `${row.id} ${row.status} ${row.buyer_name} ${row.delivery_address}`.toLowerCase().includes(query)),
-      stores: snapshot.stores.filter((row) => `${row.name} ${row.category} ${row.market_area} ${row.owner_name} ${row.verification_status}`.toLowerCase().includes(query)),
-      products: snapshot.products.filter((row) => `${row.name} ${row.category} ${row.store_name}`.toLowerCase().includes(query)),
-      users: snapshot.users.filter((row) => `${row.full_name} ${row.role} ${row.area}`.toLowerCase().includes(query)),
+      orders: (snapshot?.orders || []).filter((row) => `${row.id} ${row.status} ${row.buyer_name} ${row.delivery_address}`.toLowerCase().includes(query)),
+      stores: (snapshot?.stores || []).filter((row) => `${row.name} ${row.category} ${row.market_area} ${row.owner_name} ${row.verification_status}`.toLowerCase().includes(query)),
+      products: (snapshot?.products || []).filter((row) => `${row.name} ${row.category} ${row.store_name}`.toLowerCase().includes(query)),
+      users: (snapshot?.users || []).filter((row) => `${row.full_name} ${row.role} ${row.area}`.toLowerCase().includes(query)),
       payouts: finance.payouts.filter((row) => `${row.order_id} ${row.beneficiary_name} ${row.beneficiary_email} ${row.payout_type}`.toLowerCase().includes(query)),
+      sellerSettlements: sellerSettlementQueue.filter((row) => `${row.order_id} ${row.seller_name} ${row.seller_email} ${row.store_name} ${row.payment_reference || ''}`.toLowerCase().includes(query)),
       supportIssues: supportIssues.filter((row) => `${row.order_id} ${row.buyer_id} ${row.buyer_name || ''} ${row.issue_type} ${row.description} ${row.status}`.toLowerCase().includes(query)),
       cancellations: cancellationRequests.filter((row) => `${row.order_id} ${row.buyer_id} ${row.buyer_name || ''} ${row.reason} ${row.status}`.toLowerCase().includes(query)),
       refunds: refundRequests.filter((row) => `${row.order_id} ${row.buyer_id} ${row.buyer_name || ''} ${row.status} ${row.provider_reference || ''}`.toLowerCase().includes(query)),
       transactions: (revenueReport?.transactions || []).filter((row) => `${row.order_id} ${row.type} ${row.status} ${row.description}`.toLowerCase().includes(query)),
     };
-  }, [cancellationRequests, finance.payouts, refundRequests, revenueReport, search, snapshot, supportIssues]);
+  }, [cancellationRequests, finance.payouts, refundRequests, revenueReport, search, sellerSettlementQueue, snapshot, supportIssues]);
   const peopleCounts = useMemo(() => {
     const users = snapshot?.users || [];
     return {
@@ -1624,6 +1678,43 @@ export default function AdminApp() {
                   </article>
                 ))}
                 {finance.remittances.length === 0 ? <Empty>No cash remittances are awaiting review.</Empty> : null}
+              </section>
+              <section className="panel">
+                <div className="section-heading"><div><h2>Monnify seller settlements</h2><p>Verify each seller’s settlement in Monnify before recording it here.</p></div><Status value={`${sellerSettlementQueue.length} awaiting confirmation`} /></div>
+                <p className="finance-warning">Buyer payment verification does not prove that Monnify settled funds to the seller. Check the Monnify settlement or statement record; do not use the buyer payment reference as settlement proof. Confirming here records the check only and does not send money.</p>
+                {sellerSettlementNotice ? <div className="success-notice" role="status">{sellerSettlementNotice}</div> : null}
+                {filtered.sellerSettlements.map((row) => (
+                  <article className="review-card payout-card" key={row.split_id}>
+                    <div className="review-card-heading">
+                      <div>
+                        <h3>{row.store_name} · {money(row.amount)}</h3>
+                        <p>Order #{row.order_id.slice(0, 8).toUpperCase()} · {row.seller_name} · {row.seller_email}</p>
+                      </div>
+                      <Status value="awaiting Monnify confirmation" />
+                    </div>
+                    <p className="review-detail">
+                      <b>Buyer payment reference:</b> {row.payment_reference || 'Unavailable'}
+                      {row.buyer_paid_at ? ` · Verified ${new Date(row.buyer_paid_at).toLocaleString()}` : ''}
+                    </p>
+                    <div className="payout-transfer-row">
+                      <input
+                        aria-label={`Monnify settlement reference for order ${row.order_id.slice(0, 8)}`}
+                        value={sellerSettlementReferences[row.split_id] || ''}
+                        onChange={(event) => setSellerSettlementReferences((current) => ({ ...current, [row.split_id]: event.target.value }))}
+                        placeholder="Monnify settlement / statement reference"
+                        maxLength={120}
+                      />
+                      <button
+                        className="button button-success"
+                        disabled={busyId === row.split_id || !(sellerSettlementReferences[row.split_id] || '').trim()}
+                        onClick={() => void confirmSellerSettlement(row.split_id)}
+                      >
+                        {busyId === row.split_id ? 'Recording…' : 'Confirm settlement'}
+                      </button>
+                    </div>
+                  </article>
+                ))}
+                {filtered.sellerSettlements.length === 0 ? <Empty>No Monnify seller settlements are awaiting confirmation.</Empty> : null}
               </section>
               <section className="panel">
                 <div className="section-heading"><div><h2>Seller and rider payouts</h2><p>Seller product payments go to linked Monnify subaccounts. Rider fees use the fixed delivery fee for each pickup location.</p></div><Status value={`${filtered.payouts.length} due`} /></div>
