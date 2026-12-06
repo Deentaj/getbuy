@@ -13,6 +13,11 @@ import { supabase } from './lib/supabase';
 import { createServerReportedError, formatErrorForUser, type ClientErrorReport } from './lib/errorReporting';
 import { PRIVACY_POLICY_LAST_UPDATED, PRIVACY_POLICY_SECTIONS } from './legal/privacy';
 import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from './legal/terms';
+import {
+  getLoginErrorMessage,
+  INVALID_EMAIL_ADDRESS_MESSAGE,
+  isValidEmailAddress,
+} from './supabase/functions/_shared/auth-validation';
 import { decodeAndValidateImage } from './supabase/functions/_shared/image-validation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -1334,7 +1339,7 @@ function AppContent() {
   const [profilePhotoVersion, setProfilePhotoVersion] = useState(0);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [isPasswordInvalid, setIsPasswordInvalid] = useState(false);
+  const [isEmailInvalid, setIsEmailInvalid] = useState(false);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [signupPhone, setSignupPhone] = useState('');
@@ -1538,7 +1543,6 @@ function AppContent() {
   const [isDeleteConfirmationVisible, setIsDeleteConfirmationVisible] = useState(false);
   const [isAccountDeletionComplete, setIsAccountDeletionComplete] = useState(false);
   const [accountDeletionMessage, setAccountDeletionMessage] = useState('');
-  const passwordShake = useRef(new Animated.Value(0)).current;
   const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
   const [isSendingSignupCode, setIsSendingSignupCode] = useState(false);
   const [isSubmittingNin, setIsSubmittingNin] = useState(false);
@@ -5010,7 +5014,17 @@ function AppContent() {
 
   const signIn = async () => {
     setAuthError('');
-    setIsPasswordInvalid(false);
+    setIsEmailInvalid(false);
+    const normalizedEmail = email.trim();
+    if (!isValidEmailAddress(normalizedEmail)) {
+      setIsEmailInvalid(true);
+      setAuthError(INVALID_EMAIL_ADDRESS_MESSAGE);
+      return;
+    }
+    if (!password) {
+      setAuthError('Enter your password.');
+      return;
+    }
     if (!isSupabaseConfigured) {
       setAuthError('Sign in requires Supabase configuration.');
       return;
@@ -5028,16 +5042,19 @@ function AppContent() {
           Authorization: `Bearer ${anonKey}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({ email: normalizedEmail, password }),
       });
       const result = await response.json() as {
         error?: unknown;
+        error_id?: unknown;
         code?: unknown;
         session?: { access_token?: unknown; refresh_token?: unknown };
       };
       if (!response.ok) {
         const message = typeof result.error === 'string' ? result.error : 'Unable to sign in.';
-        const signInError = new Error(message);
+        const signInError = typeof result.error_id === 'string'
+          ? createServerReportedError(result.error_id, message)
+          : new Error(message);
         if (typeof result.code === 'string') Object.assign(signInError, { code: result.code });
         throw signInError;
       }
@@ -5088,22 +5105,11 @@ function AppContent() {
         );
       }
     } catch (error: unknown) {
-      const message = getErrorMessage(error, 'Unable to sign in.');
       const code = typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
         ? error.code.toLowerCase()
         : '';
-      if (code === 'invalid_credentials' || /invalid login credentials|invalid email or password/i.test(message)) {
-        setIsPasswordInvalid(true);
-        passwordShake.setValue(0);
-        Animated.sequence([
-          Animated.timing(passwordShake, { toValue: -10, duration: 55, useNativeDriver: true }),
-          Animated.timing(passwordShake, { toValue: 10, duration: 55, useNativeDriver: true }),
-          Animated.timing(passwordShake, { toValue: -7, duration: 45, useNativeDriver: true }),
-          Animated.timing(passwordShake, { toValue: 7, duration: 45, useNativeDriver: true }),
-          Animated.timing(passwordShake, { toValue: 0, duration: 40, useNativeDriver: true }),
-        ]).start();
-      }
-      setAuthError(message);
+      setAuthError(getLoginErrorMessage(code)
+        || getErrorMessage(error, 'We could not sign you in right now. Please try again.'));
     } finally {
       setIsSubmittingAuth(false);
     }
@@ -8791,6 +8797,7 @@ function AppContent() {
           onChangeText={setPassword}
           placeholder="••••••••••"
           secureTextEntry={!showPassword}
+          autoComplete="new-password"
           onToggleVisibility={() => setShowPassword(!showPassword)}
         />
         <PasswordField
@@ -8799,6 +8806,7 @@ function AppContent() {
           onChangeText={setConfirmPassword}
           placeholder="Re-enter your password"
           secureTextEntry={!showConfirmPassword}
+          autoComplete="new-password"
           onToggleVisibility={() => setShowConfirmPassword(!showConfirmPassword)}
         />
         {confirmPassword && password !== confirmPassword ? <Text style={styles.authError}>Passwords do not match.</Text> : null}
@@ -9116,7 +9124,18 @@ function AppContent() {
         {role === 'seller' || role === 'delivery'
           ? <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
           : null}
-        <Field label="Email address" value={email} onChangeText={setEmail} placeholder="maya@example.com" keyboardType="email-address" />
+        <Field
+          label="Email address"
+          value={email}
+          onChangeText={(value) => {
+            setEmail(value);
+            setIsEmailInvalid(false);
+            setAuthError('');
+          }}
+          placeholder="maya@example.com"
+          keyboardType="email-address"
+          invalid={isEmailInvalid}
+        />
         <Pressable
           accessibilityRole="checkbox"
           accessibilityState={{ checked: rememberLogin }}
@@ -9128,21 +9147,18 @@ function AppContent() {
           </View>
           <Text style={styles.rememberLoginLabel}>Remember my email on this device</Text>
         </Pressable>
-        <Animated.View style={{ transform: [{ translateX: passwordShake }] }}>
-          <PasswordField
-            label="Password"
-            value={password}
-            onChangeText={(value) => {
-              setPassword(value);
-              setIsPasswordInvalid(false);
-              if (isPasswordInvalid) setAuthError('');
-            }}
-            placeholder="••••••••••"
-            secureTextEntry={!showPassword}
-            invalid={isPasswordInvalid}
-            onToggleVisibility={() => setShowPassword(!showPassword)}
-          />
-        </Animated.View>
+        <PasswordField
+          label="Password"
+          value={password}
+          onChangeText={(value) => {
+            setPassword(value);
+            setAuthError('');
+          }}
+          placeholder="••••••••••"
+          secureTextEntry={!showPassword}
+          autoComplete="current-password"
+          onToggleVisibility={() => setShowPassword(!showPassword)}
+        />
         <Pressable onPress={() => { setRecoveryError(''); setRecoveryNotice(''); setScreen('forgotPassword'); }} hitSlop={8}>
           <Text style={styles.forgotPassword}>Forgot password?</Text>
         </Pressable>
@@ -11725,7 +11741,7 @@ function Field({ label, value, onChangeText, placeholder, secureTextEntry, keybo
   return <View style={styles.field}><Text style={[styles.fieldLabel, invalid && styles.fieldLabelError]}>{label}</Text><TextInput autoCapitalize={autoCapitalize} keyboardType={keyboardType} multiline={multiline} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor="#8B9DB2" secureTextEntry={secureTextEntry} style={[styles.input, multiline && styles.multilineInput, invalid && styles.inputError]} value={value} /></View>;
 }
 
-function PasswordField({ label, value, onChangeText, placeholder, secureTextEntry, onToggleVisibility, invalid = false }: { label: string; value: string; onChangeText: (value: string) => void; placeholder: string; secureTextEntry: boolean; onToggleVisibility: () => void; invalid?: boolean }) {
+function PasswordField({ label, value, onChangeText, placeholder, secureTextEntry, onToggleVisibility, invalid = false, autoComplete }: { label: string; value: string; placeholder: string; secureTextEntry: boolean; onToggleVisibility: () => void; onChangeText: (value: string) => void; invalid?: boolean; autoComplete?: 'current-password' | 'new-password' }) {
   const visibilityLabel = `${secureTextEntry ? 'Show' : 'Hide'} ${label.toLowerCase()}`;
   return (
     <View style={styles.field}>
@@ -11733,11 +11749,14 @@ function PasswordField({ label, value, onChangeText, placeholder, secureTextEntr
       <View style={[styles.passwordFieldRow, invalid && styles.passwordFieldRowError]}>
         <TextInput
           autoCapitalize="none"
+          autoComplete={autoComplete}
+          autoCorrect={false}
           onChangeText={onChangeText}
           placeholder={placeholder}
           placeholderTextColor="#8B9DB2"
           secureTextEntry={secureTextEntry}
           style={[styles.input, styles.passwordFieldInput]}
+          textContentType={autoComplete === 'new-password' ? 'newPassword' : 'password'}
           value={value}
         />
         <Pressable

@@ -1,5 +1,11 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { hashIdentifier } from '../_shared/account-login-throttle.ts';
+import {
+  INVALID_EMAIL_ADDRESS_MESSAGE,
+  INVALID_LOGIN_CREDENTIALS_MESSAGE,
+  isValidEmailAddress,
+  LOGIN_RATE_LIMITED_MESSAGE,
+} from '../_shared/auth-validation.ts';
 import { createServerErrorId, logServerError } from '../_shared/server-errors.ts';
 
 const corsHeaders = {
@@ -68,7 +74,7 @@ Deno.serve(async (request) => {
     }
     if (!ipLimit.is_allowed) {
       const retryAfter = Math.max(1, Number(ipLimit.retry_after_seconds) || 900);
-      return respond({ error: 'Too many sign-in attempts. Try again later.', code: 'rate_limited' }, 429, retryAfter);
+      return respond({ error: LOGIN_RATE_LIMITED_MESSAGE, code: 'rate_limited' }, 429, retryAfter);
     }
 
     let payload: { email?: unknown; password?: unknown };
@@ -80,6 +86,9 @@ Deno.serve(async (request) => {
     if (typeof payload.email !== 'string' || payload.email.trim().length > 320
       || typeof payload.password !== 'string' || !payload.password || payload.password.length > 4096) {
       return respond({ error: 'A valid email and password are required.' }, 400);
+    }
+    if (!isValidEmailAddress(payload.email)) {
+      return respond({ error: INVALID_EMAIL_ADDRESS_MESSAGE, code: 'invalid_email' }, 400);
     }
 
     const normalizedEmail = payload.email.trim().toLowerCase();
@@ -95,7 +104,7 @@ Deno.serve(async (request) => {
     }
     if (lock.is_blocked) {
       const retryAfter = Math.max(1, Number(lock.retry_after_seconds) || 900);
-      return respond({ error: 'Too many sign-in attempts. Try again later.', code: 'rate_limited' }, 429, retryAfter);
+      return respond({ error: LOGIN_RATE_LIMITED_MESSAGE, code: 'rate_limited' }, 429, retryAfter);
     }
 
     const authClient = createClient(supabaseUrl, anonKey, {
@@ -107,11 +116,8 @@ Deno.serve(async (request) => {
     });
 
     if (error) {
-      if (error.code === 'email_not_confirmed') {
-        return respond({ error: 'Verify your email address before signing in.', code: error.code }, 403);
-      }
       if (error.status === 429) {
-        return respond({ error: 'Sign-in is temporarily rate-limited. Try again later.', code: 'rate_limited' }, 429, 60);
+        return respond({ error: LOGIN_RATE_LIMITED_MESSAGE, code: 'rate_limited' }, 429, 60);
       }
       if (error.status >= 500) throw new Error('The sign-in service is temporarily unavailable.');
 
@@ -125,9 +131,9 @@ Deno.serve(async (request) => {
       }
       if (failureLimit.is_locked) {
         const retryAfter = Math.max(1, Number(failureLimit.retry_after_seconds) || 900);
-        return respond({ error: 'Too many sign-in attempts. Try again later.', code: 'rate_limited' }, 429, retryAfter);
+        return respond({ error: LOGIN_RATE_LIMITED_MESSAGE, code: 'rate_limited' }, 429, retryAfter);
       }
-      return respond({ error: 'Invalid email or password.', code: 'invalid_credentials' }, 401);
+      return respond({ error: INVALID_LOGIN_CREDENTIALS_MESSAGE, code: 'invalid_credentials' }, 401);
     }
 
     if (!data.session) throw new Error('The sign-in service did not return a session.');

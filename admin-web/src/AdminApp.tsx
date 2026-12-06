@@ -3,7 +3,12 @@ import type { Session } from '@supabase/supabase-js';
 import type { ReactNode } from 'react';
 import getBuyLogo from '../../assets/getbuy-logo.svg?url';
 import getBuyLogoInverse from '../../assets/getbuy-logo-inverse.svg?url';
-import { formatErrorForUser, type ClientErrorReport } from '../../lib/errorReporting';
+import { createServerReportedError, formatErrorForUser, type ClientErrorReport } from '../../lib/errorReporting';
+import {
+  getLoginErrorMessage,
+  INVALID_EMAIL_ADDRESS_MESSAGE,
+  isValidEmailAddress,
+} from '../../supabase/functions/_shared/auth-validation';
 import { ADMIN_ROLE_LABELS, STAFF_ROLES, getAdminTabs, isAdminRole, isStaffRole, type AdminRole, type AdminSectionIcon, type AdminTab, type StaffRole } from './adminAccess';
 import { supabase, supabaseConfigured } from './supabase';
 import { listSupportEmails, readSupportEmail, replyToSupportEmail, SupportEmailRequestError, type SupportEmailDetail, type SupportEmailSummary } from './supportEmailApi';
@@ -854,13 +859,58 @@ export default function AdminApp() {
       setError('Configure EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_ANON_KEY in the root .env.local file first.');
       return;
     }
+    const normalizedEmail = email.trim();
+    if (!isValidEmailAddress(normalizedEmail)) {
+      setError(INVALID_EMAIL_ADDRESS_MESSAGE);
+      return;
+    }
     setSigningIn(true);
     try {
-      const { data, error: signInError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-      if (signInError) throw signInError;
-      await authorize(data.session);
+      const { data, error: invokeError } = await supabase.functions.invoke('account-login', {
+        body: { email: normalizedEmail, password },
+      });
+      if (invokeError) {
+        const context = typeof invokeError === 'object' && invokeError !== null && 'context' in invokeError
+          ? invokeError.context
+          : null;
+        if (context instanceof Response) {
+          const responseBody: unknown = await context.clone().json().catch(() => null);
+          if (typeof responseBody === 'object' && responseBody !== null) {
+            const details = responseBody as { error?: unknown; error_id?: unknown; code?: unknown };
+            const message = typeof details.error === 'string' ? details.error : 'Unable to sign in.';
+            const loginError = typeof details.error_id === 'string'
+              ? createServerReportedError(details.error_id, message)
+              : new Error(message);
+            if (typeof details.code === 'string') Object.assign(loginError, { code: details.code });
+            throw loginError;
+          }
+        }
+        throw invokeError;
+      }
+      const loginResult = data as {
+        session?: { access_token?: unknown; refresh_token?: unknown };
+      } | null;
+      if (typeof loginResult?.session?.access_token !== 'string'
+        || typeof loginResult.session.refresh_token !== 'string') {
+        throw new Error('The sign-in service did not return a valid session.');
+      }
+      const { data: sessionData, error: sessionError } = await supabase.auth.setSession({
+        access_token: loginResult.session.access_token,
+        refresh_token: loginResult.session.refresh_token,
+      });
+      if (sessionError) throw sessionError;
+      await authorize(sessionData.session);
     } catch (signInError: unknown) {
-      setError(messageOf(signInError));
+      const code = typeof signInError === 'object' && signInError !== null && 'code' in signInError
+        ? signInError.code
+        : null;
+      setError(getLoginErrorMessage(code) || formatErrorForUser(
+        signInError,
+        'We could not sign you in right now. Please try again.',
+        'admin',
+        'admin sign in',
+        sendAdminErrorReport,
+      ));
     } finally {
       setSigningIn(false);
     }
