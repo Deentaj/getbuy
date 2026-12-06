@@ -76,6 +76,17 @@ type SupportChatMessage = {
   body: string;
   created_at: string;
 };
+type PublicProductReview = {
+  rating: number;
+  review: string;
+  created_at: string;
+  buyer_label: string;
+};
+type PublicProductRatingSummary = {
+  product_id: string;
+  average_rating: number | string;
+  review_count: number;
+};
 type Order = {
   id: string;
   dbId: string;
@@ -97,7 +108,13 @@ type Order = {
   items: Product[];
   reviews: StoreReview[];
   riderReview: RiderReview | null;
+  productReviews: ProductReview[];
   issues: OrderIssue[];
+};
+type ProductReview = {
+  orderItemId: string;
+  rating: number;
+  review: string;
 };
 type StoreReview = {
   storeId: string;
@@ -130,7 +147,7 @@ type ChatMessage = {
 type MarketplaceAlert = {
   id: string;
   product_id: string | null;
-  alert_type: 'back_in_stock' | 'low_stock';
+  alert_type: 'back_in_stock' | 'low_stock' | 'price_changed';
   message: string;
   read_at: string | null;
   created_at: string;
@@ -150,6 +167,7 @@ type SellerOrderItem = {
   quantity: number;
   unitPrice: number;
   unit: string;
+  variantId: string | null;
   blendingRequested: boolean;
   blendingFee: number;
   blendingNote: string;
@@ -431,7 +449,16 @@ type Product = {
   blendingRequested?: boolean;
   blendingFeeApplied?: number;
   blendingNote?: string;
-  substitutionOffer?: { status: string; product: Product };
+  priceUpdatedAt?: string;
+  substitutionOffer?: {
+    status: string;
+    product: Product;
+    quantity: number;
+    unitPrice: number;
+    priceDifference: number;
+    paymentId: string | null;
+    paymentStatus: string | null;
+  };
 };
 type ProductVariant = {
   id: string;
@@ -638,6 +665,12 @@ const matchesLocalMarket = (product: Product, buyerArea: string, buyerLocation: 
   return locationParts.some((part) => ` ${storeArea} `.includes(` ${part} `));
 };
 const PRODUCT_UNITS = ['kg', 'basket', 'bunch', 'bundle', 'item', 'tuber', 'crate', 'bag', 'sack', 'loaf', 'pack', 'bottle', 'carton', 'tray', 'portion'] as const;
+const PRODUCT_PRICE_REVIEW_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+const isProductPriceStale = (priceUpdatedAt?: string) => {
+  if (!priceUpdatedAt) return false;
+  const updatedAt = new Date(priceUpdatedAt).getTime();
+  return Number.isFinite(updatedAt) && Date.now() - updatedAt >= PRODUCT_PRICE_REVIEW_AGE_MS;
+};
 type ProductWithStoreRow = {
   id: string;
   store_id: string;
@@ -652,6 +685,7 @@ type ProductWithStoreRow = {
   variant_options?: ProductVariant[] | null;
   blending_available?: boolean;
   blending_fee?: number | string;
+  price_updated_at?: string;
   stores: Array<{ name: string; category: string }> | { name: string; category: string } | null;
 };
 type MarketplaceProductRow = {
@@ -1163,6 +1197,39 @@ function parsePriceAmount(price: string) {
   return Number.isFinite(amount) ? amount : 0;
 }
 
+function getRefundNextStep(refund: RefundRequest) {
+  if (refund.status === 'pending_manual') {
+    return 'GetBuy support needs to send the refund. You do not need to submit another request.';
+  }
+  if (refund.status === 'processing') {
+    return 'GetBuy support is processing the refund. Check your original payment account for the transfer.';
+  }
+  if (refund.status === 'refunded') {
+    return refund.provider_reference
+      ? `GetBuy marked this refund complete. Transfer reference: ${refund.provider_reference}.`
+      : 'GetBuy marked this refund complete. Check your original payment account.';
+  }
+  if (refund.status === 'rejected') {
+    return 'GetBuy could not approve this refund. Contact support if you need help with the decision.';
+  }
+  return 'GetBuy support will update this refund here.';
+}
+
+function getAcceptedSubstitutionMessage(order: Order, item: Product) {
+  const difference = Number(item.substitutionOffer?.priceDifference || 0);
+  if (!difference) return `Replacement approved: ${item.name}`;
+  const amount = formatCurrency(Math.abs(difference));
+  if (order.paymentSimulated) {
+    return `Test price adjustment of ${amount} applied; no money was moved.`;
+  }
+  if (order.paymentMethod !== 'monnify') {
+    return `Replacement approved. Cash due at delivery changed by ${difference > 0 ? '+' : '−'}${amount}.`;
+  }
+  return difference > 0
+    ? `Replacement approved. Additional payment of ${amount} is confirmed.`
+    : `Replacement approved. GetBuy support completed your ${amount} refund.`;
+}
+
 function getProductUnitPrice(product: Product) {
   return parsePriceAmount(product.price);
 }
@@ -1313,6 +1380,10 @@ function AppContent() {
   const [storefrontReviewsError, setStorefrontReviewsError] = useState('');
   const [storeRatingSummaries, setStoreRatingSummaries] = useState<Record<string, { average: number; count: number }>>({});
   const [storeRatingError, setStoreRatingError] = useState('');
+  const [productReviews, setProductReviews] = useState<PublicProductReview[]>([]);
+  const [productReviewsError, setProductReviewsError] = useState('');
+  const [productRatingSummaries, setProductRatingSummaries] = useState<Record<string, { average: number; count: number }>>({});
+  const [productRatingError, setProductRatingError] = useState('');
   const [orders, setOrders] = useState<Order[]>([]);
   const [ordersRefreshKey, setOrdersRefreshKey] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
@@ -1393,6 +1464,7 @@ function AppContent() {
   const [submittingSubstitutionId, setSubmittingSubstitutionId] = useState('');
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, { rating: number; review: string }>>({});
   const [submittingReviewKey, setSubmittingReviewKey] = useState('');
+  const [substitutionQuantityDrafts, setSubstitutionQuantityDrafts] = useState<Record<string, string>>({});
   const [issueType, setIssueType] = useState('missing_item');
   const [issueDescription, setIssueDescription] = useState('');
   const [isSubmittingIssue, setIsSubmittingIssue] = useState(false);
@@ -1420,6 +1492,9 @@ function AppContent() {
   const [remittanceReferences, setRemittanceReferences] = useState<Record<string, string>>({});
   const [submittingRemittanceId, setSubmittingRemittanceId] = useState('');
   const [deliveryProofDrafts, setDeliveryProofDrafts] = useState<Record<string, DeliveryProofDraft>>({});
+  const [deliveryOtpDrafts, setDeliveryOtpDrafts] = useState<Record<string, string>>({});
+  const [buyerDeliveryOtps, setBuyerDeliveryOtps] = useState<Record<string, string>>({});
+  const [loadingBuyerDeliveryOtpId, setLoadingBuyerDeliveryOtpId] = useState('');
   const [submittingDeliveryProofId, setSubmittingDeliveryProofId] = useState('');
   const [payoutBankName, setPayoutBankName] = useState('');
   const [payoutBankCode, setPayoutBankCode] = useState('');
@@ -2178,6 +2253,19 @@ function AppContent() {
         setScreen('orders');
         setToast('Payment return received. Confirming with Monnify…');
         try {
+          if (typeof event.data.adjustmentId === 'string') {
+            const { data: adjustment, error: adjustmentError } = await supabase.functions.invoke('monnify-payment', {
+              body: { action: 'verify_adjustment', payment_id: event.data.adjustmentId },
+            });
+            if (adjustmentError) throw adjustmentError;
+            if (adjustment?.paid !== true) {
+              setToast('The price difference is still pending. Check the order before trying to pay again.');
+              return;
+            }
+            setOrdersRefreshKey((value) => value + 1);
+            setToast('The price difference is confirmed. The seller can continue preparing your order.');
+            return;
+          }
           const { data, error } = await supabase.functions.invoke('monnify-payment', {
             body: { action: 'verify', order_id: event.data.orderId },
           });
@@ -2570,6 +2658,63 @@ function AppContent() {
   }, [isSupabaseConfigured, productDetail?.storeId, remoteProducts]);
 
   useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    const productIds = [...new Set([
+      ...remoteProducts.map((product) => product.id).filter((productId): productId is string => Boolean(productId)),
+      ...(productDetail?.id ? [productDetail.id] : []),
+    ])];
+    if (!productIds.length) {
+      setProductRatingSummaries({});
+      setProductRatingError('');
+      return;
+    }
+
+    let active = true;
+    const loadProductRatingSummaries = async () => {
+      setProductRatingError('');
+      const { data, error } = await supabase.rpc('get_public_product_rating_summaries', {
+        p_product_ids: productIds,
+      });
+      if (error) throw error;
+      if (!active) return;
+      const summaries = (data || []) as PublicProductRatingSummary[];
+      setProductRatingSummaries(Object.fromEntries(summaries.map((summary) => [
+        summary.product_id,
+        { average: Number(summary.average_rating), count: Number(summary.review_count) },
+      ])));
+    };
+    loadProductRatingSummaries().catch((error: unknown) => {
+      if (active) {
+        setProductRatingError(getErrorMessage(error, 'Unable to load product ratings.'));
+        console.error('Unable to load marketplace product rating summaries.', error);
+      }
+    });
+    return () => { active = false; };
+  }, [isSupabaseConfigured, productDetail?.id, remoteProducts]);
+
+  useEffect(() => {
+    const productId = productDetail?.id;
+    if (screen !== 'productDetail' || !productId || !isSupabaseConfigured) {
+      setProductReviews([]);
+      setProductReviewsError('');
+      return;
+    }
+    let active = true;
+    const loadProductReviews = async () => {
+      setProductReviewsError('');
+      const { data, error } = await supabase.rpc('get_public_product_reviews', {
+        p_product_id: productId,
+      });
+      if (error) throw error;
+      if (active) setProductReviews((data || []) as PublicProductReview[]);
+    };
+    loadProductReviews().catch((error: unknown) => {
+      if (active) setProductReviewsError(getErrorMessage(error, 'Unable to load product reviews.'));
+    });
+    return () => { active = false; };
+  }, [isSupabaseConfigured, productDetail?.id, screen]);
+
+  useEffect(() => {
     if (!isHydrated || role !== 'buyer' || !currentUserId || !isSupabaseConfigured) return;
     let active = true;
     const loadFavorites = async () => {
@@ -2895,28 +3040,39 @@ function AppContent() {
       const itemIds = (itemRows || []).map((item) => item.id);
       const [
         { data: substitutionRows, error: substitutionsError },
+        { data: adjustmentPaymentRows, error: adjustmentPaymentsError },
         { data: reviewRows, error: reviewsError },
         { data: riderReviewRows, error: riderReviewsError },
+        { data: productReviewRows, error: productReviewsError },
         { data: issueRows, error: issuesError },
       ] = await Promise.all([
         itemIds.length
-          ? supabase.from('order_item_substitutions').select('order_item_id, substitute_product_id, status').in('order_item_id', itemIds)
+          ? supabase.from('order_item_substitutions')
+            .select('order_item_id, substitute_product_id, status, proposed_quantity, proposed_unit_price, price_difference, adjustment_payment_id')
+            .in('order_item_id', itemIds)
+          : Promise.resolve({ data: [], error: null }),
+        itemIds.length
+          ? supabase.from('order_adjustment_payments').select('id, order_item_id, amount, status').in('order_item_id', itemIds).order('created_at', { ascending: true })
           : Promise.resolve({ data: [], error: null }),
         supabase.from('store_reviews').select('order_id, store_id, rating, review').in('order_id', ids),
         supabase.from('rider_reviews').select('order_id, rating, review').in('order_id', ids),
+        supabase.from('product_reviews').select('order_id, order_item_id, rating, review').in('order_id', ids),
         supabase.from('order_issues').select('id, order_id, issue_type, description, status, admin_note, created_at').in('order_id', ids).order('created_at', { ascending: false }),
       ]);
       if (substitutionsError) throw substitutionsError;
+      if (adjustmentPaymentsError) throw adjustmentPaymentsError;
       if (reviewsError) throw reviewsError;
       if (riderReviewsError) throw riderReviewsError;
+      if (productReviewsError) throw productReviewsError;
       if (issuesError) throw issuesError;
       const substitutionByItemId = new Map((substitutionRows || []).map((offer) => [offer.order_item_id, offer]));
+      const adjustmentPaymentByItemId = new Map((adjustmentPaymentRows || []).map((payment) => [payment.order_item_id, payment]));
       const productIds = [...new Set([
         ...(itemRows || []).map((item) => item.product_id),
         ...(substitutionRows || []).map((offer) => offer.substitute_product_id),
       ])];
       const { data: productRows, error: productError } = productIds.length
-        ? await supabase.from('products').select('id, name, unit, category, image_url, store_id').in('id', productIds)
+        ? await supabase.from('products').select('id, name, price, unit, category, image_url, store_id').in('id', productIds)
         : { data: [], error: null };
       if (productError) throw productError;
       const storeIds = [...new Set((productRows || []).map((product) => product.store_id))];
@@ -2994,15 +3150,20 @@ function AppContent() {
             unit: item.unit_snapshot || product?.unit || 'item',
             substitutionOffer: offer && substitute ? {
               status: offer.status,
+              quantity: Number(offer.proposed_quantity ?? item.quantity),
+              unitPrice: Number(offer.proposed_unit_price ?? substitute.price),
+              priceDifference: Number(offer.price_difference || 0),
+              paymentId: offer.adjustment_payment_id || null,
+              paymentStatus: adjustmentPaymentByItemId.get(item.id)?.status || null,
               product: {
                 id: substitute.id,
                 storeId: substitute.store_id,
                 name: substitute.name,
                 store: substituteStore,
-                price: `${formatCurrency(Number(item.unit_price))} / ${substitute.unit} · Qty ${item.quantity}`,
+                price: `${formatCurrency(Number(offer.proposed_unit_price ?? substitute.price))} / ${substitute.unit}`,
                 category: substitute.category,
                 imageUrl: substitute.image_url || undefined,
-                quantity: String(item.quantity),
+                quantity: String(offer.proposed_quantity ?? item.quantity),
                 unit: substitute.unit,
               },
             } : undefined,
@@ -3016,6 +3177,11 @@ function AppContent() {
         riderReview: riderReview
           ? { rating: Number(riderReview.rating), review: riderReview.review }
           : null,
+        productReviews: (productReviewRows || []).filter((review) => review.order_id === order.id).map((review) => ({
+          orderItemId: review.order_item_id,
+          rating: Number(review.rating),
+          review: review.review,
+        })),
         issues: (issueRows || []).filter((issue) => issue.order_id === order.id).map((issue) => ({
           id: issue.id,
           issueType: issue.issue_type,
@@ -3076,7 +3242,7 @@ function AppContent() {
         .maybeSingle();
       if (verificationError) throw verificationError;
       const { data, error } = await supabase.from('products')
-        .select('id, name, price, unit, category, image_url, description, stock_quantity, is_available, variant_options, blending_available, blending_fee')
+        .select('id, name, price, unit, category, image_url, description, stock_quantity, is_available, variant_options, blending_available, blending_fee, price_updated_at')
         .eq('store_id', store.id)
         .order('created_at', { ascending: false });
       if (error) throw error;
@@ -3098,6 +3264,7 @@ function AppContent() {
         unit: product.unit,
         variants: product.variant_options || [],
         isAvailable: product.is_available,
+        priceUpdatedAt: product.price_updated_at,
         blendingAvailable: product.blending_available,
         blendingFee: Number(product.blending_fee || 0),
       })));
@@ -3201,6 +3368,7 @@ function AppContent() {
           unit: item.unit_snapshot || productUnits.get(item.product_id) || 'item',
           quantity: Number(item.quantity),
           unitPrice: Number(item.unit_price),
+          variantId: item.variant_id || null,
           blendingRequested: item.blending_requested === true,
           blendingFee: Number(item.blending_fee || 0),
           blendingNote: item.blending_note || '',
@@ -4344,6 +4512,27 @@ function AppContent() {
     setMarketplaceAlerts((current) => current.map((item) => item.id === alert.id ? { ...item, read_at: readAt } : item));
   };
 
+  const revealBuyerDeliveryOtp = async (orderId: string, fulfillmentId: string | null) => {
+    const key = fulfillmentId || orderId;
+    setLoadingBuyerDeliveryOtpId(key);
+    setAuthError('');
+    try {
+      const { data, error } = await supabase.rpc('get_buyer_delivery_otp', {
+        p_order_id: orderId,
+        p_fulfillment_id: fulfillmentId,
+      });
+      if (error) throw error;
+      if (typeof data !== 'string' || !/^[0-9A-F]{8}$/.test(data)) {
+        throw new Error('GetBuy could not confirm the handoff code.');
+      }
+      setBuyerDeliveryOtps((current) => ({ ...current, [key]: data }));
+    } catch (error: unknown) {
+      setAuthError(getErrorMessage(error, 'Unable to load the delivery handoff code.'));
+    } finally {
+      setLoadingBuyerDeliveryOtpId('');
+    }
+  };
+
   const reorderOrder = async (order: Order) => {
     setAuthError('');
     try {
@@ -4432,7 +4621,7 @@ function AppContent() {
     }
   };
 
-  const offerSubstitution = async (order: SellerOrder, item: SellerOrderItem, product: Product) => {
+  const offerSubstitution = async (order: SellerOrder, item: SellerOrderItem, product: Product, quantity: number) => {
     if (!product.id) return;
     const busyId = `${item.id}:${product.id}`;
     setSubmittingSubstitutionId(busyId);
@@ -4441,13 +4630,14 @@ function AppContent() {
       const { error } = await supabase.rpc('offer_order_item_substitution', {
         p_order_item_id: item.id,
         p_substitute_product_id: product.id,
+        p_proposed_quantity: quantity,
       });
       if (error) throw error;
       setSellerOrders((current) => current.map((entry) => entry.dbId === order.dbId ? {
         ...entry,
         orderItems: entry.orderItems.map((row) => row.id === item.id ? { ...row, substitutionStatus: 'pending' } : row),
       } : entry));
-      setDashboardNotice(`Substitution suggested for ${item.name}. The buyer must approve it before you continue.`);
+      setDashboardNotice(`Offer sent for ${item.name}. The buyer must approve the quantity and any price difference before you continue.`);
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to offer this substitution.'));
     } finally {
@@ -4455,29 +4645,82 @@ function AppContent() {
     }
   };
 
+  const startAdjustmentPayment = async (order: Order, paymentId: string) => {
+    setIsSubmittingOrder(true);
+    setAuthError('');
+    let monnifyPopup: Window | null = null;
+    try {
+      if (Platform.OS === 'web') {
+        monnifyPopup = window.open('about:blank', '_blank');
+        if (!monnifyPopup) {
+          throw new Error('Allow pop-ups for GetBuy to open the Monnify checkout page, then try again.');
+        }
+      }
+      const { data, error } = await supabase.functions.invoke('monnify-payment', {
+        body: {
+          action: 'start_adjustment_payment',
+          payment_id: paymentId,
+          payment_method: paymentMethod,
+          return_url: getMonnifyReturnUrl(),
+        },
+      });
+      if (error) throw error;
+      if (data?.paid === true) {
+        setOrdersRefreshKey((value) => value + 1);
+        setToast('The price difference is already confirmed. The seller can continue preparing your order.');
+        return;
+      }
+      if (typeof data?.checkout_url !== 'string') {
+        throw new Error('Monnify did not return a valid adjustment payment session.');
+      }
+      if (monnifyPopup) {
+        monnifyPopup.location.href = data.checkout_url;
+        monnifyPopup.focus();
+        setToast('Monnify opened to collect the approved order difference. The seller can continue after payment is confirmed.');
+        return;
+      }
+      await WebBrowser.openAuthSessionAsync(data.checkout_url, getMonnifyReturnUrl());
+      const { data: verification, error: verifyError } = await supabase.functions.invoke('monnify-payment', {
+        body: { action: 'verify_adjustment', payment_id: paymentId },
+      });
+      if (verifyError) throw verifyError;
+      if (verification?.paid === true) {
+        setToast('The price difference is confirmed. The seller can continue preparing your order.');
+        setOrdersRefreshKey((value) => value + 1);
+      } else {
+        setToast('The price difference is still pending. Check the order before trying to pay again.');
+      }
+    } catch (error: unknown) {
+      if (monnifyPopup) monnifyPopup.close();
+      throw error;
+    } finally {
+      setIsSubmittingOrder(false);
+    }
+  };
+
   const respondToSubstitution = async (order: Order, item: Product, accept: boolean) => {
     if (!item.orderItemId || !item.substitutionOffer) return;
     setAuthError('');
     try {
-      const { error } = await supabase.rpc('respond_to_order_item_substitution', {
+      const { data, error } = await supabase.rpc('respond_to_order_item_substitution', {
         p_order_item_id: item.orderItemId,
         p_accept: accept,
       });
       if (error) throw error;
-      const updatedItems = order.items.map((current) => current.orderItemId !== item.orderItemId
-        ? current
-        : accept
-          ? {
-            ...item.substitutionOffer!.product,
-            orderItemId: item.orderItemId,
-            quantity: item.quantity,
-            substitutionOffer: item.substitutionOffer,
-          }
-          : { ...current, substitutionOffer: { ...current.substitutionOffer!, status: 'declined' } });
-      const updatedOrder = { ...order, items: updatedItems };
-      setSelectedOrder(updatedOrder);
-      setOrders((current) => current.map((entry) => entry.id === order.id ? updatedOrder : entry));
-      setToast(accept ? 'Substitution approved.' : 'Substitution declined. The seller has been notified.');
+      const response = isRecord(data) ? data : {};
+      const status = typeof response.status === 'string' ? response.status : '';
+      setOrdersRefreshKey((value) => value + 1);
+      if (!accept || status === 'declined') {
+        setToast('Substitution declined. The seller has been notified.');
+      } else if (status === 'pending_payment' && typeof response.payment_id === 'string') {
+        await startAdjustmentPayment(order, response.payment_id);
+      } else if (status === 'refund_pending') {
+        setToast('Substitution approved. GetBuy support will process the price difference refund before the seller continues.');
+      } else if (status === 'accepted') {
+        setToast('Substitution approved. The seller can continue preparing your order.');
+      } else {
+        throw new Error('GetBuy could not confirm the substitution decision.');
+      }
     } catch (error: unknown) {
       setAuthError(getErrorMessage(error, 'Unable to save your substitution decision.'));
     }
@@ -4530,6 +4773,46 @@ function AppContent() {
       setToast('Thanks for rating your rider.');
     } catch (error: unknown) {
       setAuthError(getErrorMessage(error, 'Unable to submit your rider rating.'));
+    } finally {
+      setSubmittingReviewKey('');
+    }
+  };
+
+  const submitProductReview = async (order: Order, item: Product) => {
+    if (!item.orderItemId) return;
+    const key = `${order.id}:${item.orderItemId}`;
+    const savedReview = order.productReviews.find((review) => review.orderItemId === item.orderItemId);
+    const draft = reviewDrafts[key] || { rating: savedReview?.rating || 5, review: savedReview?.review || '' };
+    setSubmittingReviewKey(key);
+    setAuthError('');
+    try {
+      const { error } = await supabase.rpc('submit_product_review', {
+        p_order_id: order.id,
+        p_order_item_id: item.orderItemId,
+        p_rating: draft.rating,
+        p_review: draft.review.trim(),
+      });
+      if (error) throw error;
+      const productReviews = [
+        ...order.productReviews.filter((review) => review.orderItemId !== item.orderItemId),
+        { orderItemId: item.orderItemId, rating: draft.rating, review: draft.review.trim() },
+      ];
+      const updatedOrder = { ...order, productReviews };
+      setSelectedOrder(updatedOrder);
+      setOrders((current) => current.map((entry) => entry.id === order.id ? updatedOrder : entry));
+      setProductRatingSummaries((current) => {
+        const summary = current[item.id || ''];
+        if (!item.id || !summary) return current;
+        const previousReview = savedReview?.rating;
+        const count = previousReview ? summary.count : summary.count + 1;
+        const average = previousReview
+          ? (summary.average * summary.count - previousReview + draft.rating) / summary.count
+          : (summary.average * summary.count + draft.rating) / count;
+        return { ...current, [item.id]: { average, count } };
+      });
+      setToast(`Thanks for reviewing ${item.name}.`);
+    } catch (error: unknown) {
+      setAuthError(getErrorMessage(error, 'Unable to submit your product review.'));
     } finally {
       setSubmittingReviewKey('');
     }
@@ -5500,6 +5783,62 @@ function AppContent() {
       setPromoMessage('');
     };
     try {
+      const productIds = [...new Set(checkoutLines.map((line) => line.product.id).filter((id): id is string => Boolean(id)))];
+      const { data: currentProductRows, error: currentProductsError } = await supabase.from('products')
+        .select('id, name, price, unit, stock_quantity, is_available, variant_options, blending_available, blending_fee')
+        .in('id', productIds);
+      if (currentProductsError) throw currentProductsError;
+      const currentProducts = new Map((currentProductRows || []).map((product) => [product.id, product]));
+      let checkoutNeedsReview = false;
+      const refreshedLines = new Map<string, CartLine>();
+
+      for (const line of checkoutLines) {
+        const currentProduct = line.product.id ? currentProducts.get(line.product.id) : undefined;
+        if (!currentProduct) {
+          checkoutNeedsReview = true;
+          refreshedLines.set(line.key, { ...line, product: { ...line.product, isAvailable: false } });
+          continue;
+        }
+        const variants = (currentProduct.variant_options || []) as ProductVariant[];
+        const currentVariant = line.variant
+          ? variants.find((variant) => variant.id === line.variant?.id)
+          : undefined;
+        const currentUnitPrice = Number(currentVariant?.price ?? currentProduct.price)
+          + (line.blendingRequested ? Number(currentProduct.blending_fee || 0) : 0);
+        const availableStock = Number(currentVariant?.stock ?? currentProduct.stock_quantity);
+        const unavailable = !currentProduct.is_available
+          || (line.variant !== undefined && !currentVariant)
+          || (line.blendingRequested && currentProduct.blending_available !== true)
+          || availableStock < line.quantity;
+        const priceChanged = Math.round(currentUnitPrice * 100)
+          !== Math.round(getCartLineUnitPrice(line) * 100);
+        const unitChanged = currentProduct.unit !== line.product.unit
+          || Boolean(currentVariant && line.variant
+            && (currentVariant.name !== line.variant.name || currentVariant.unit !== line.variant.unit));
+        if (unavailable || priceChanged || unitChanged) checkoutNeedsReview = true;
+        refreshedLines.set(line.key, {
+          ...line,
+          variant: currentVariant,
+          product: {
+            ...line.product,
+            name: currentProduct.name,
+            price: `${formatCurrency(Number(currentProduct.price))} / ${currentProduct.unit}`,
+            quantity: String(currentProduct.stock_quantity),
+            unit: currentProduct.unit,
+            isAvailable: currentProduct.is_available,
+            variants,
+            blendingAvailable: currentProduct.blending_available === true,
+            blendingFee: Number(currentProduct.blending_fee || 0),
+          },
+        });
+      }
+
+      if (checkoutNeedsReview) {
+        setCart((current) => current.map((line) => refreshedLines.get(line.key) || line));
+        setAuthError('A product price, stock, unit, or preparation option changed. We refreshed your cart; review it before placing the order.');
+        return;
+      }
+
       if (usePaymentSimulator) {
         const { data, error } = await supabase.functions.invoke('payment-simulator', {
           body: {
@@ -6280,8 +6619,13 @@ function AppContent() {
 
   const finishDeliveryOrder = async (orderId: string) => {
     const photo = deliveryProofDrafts[orderId];
+    const otpCode = deliveryOtpDrafts[orderId]?.trim().toUpperCase() || '';
     if (!photo) {
       setDashboardNotice('Add a delivery photo before marking this order delivered.');
+      return;
+    }
+    if (!/^[0-9A-F]{8}$/.test(otpCode)) {
+      setDashboardNotice('Enter the buyer’s 8-character handoff code to complete delivery.');
       return;
     }
     setDashboardNotice('');
@@ -6296,17 +6640,43 @@ function AppContent() {
         orderId: deliveryOrder.orderId,
       });
       if (deliveryOrder.fulfillmentId) {
-        const { error } = await supabase.rpc('complete_delivery_fulfillment_with_proof', {
+        const { data, error } = await supabase.rpc('complete_delivery_fulfillment_with_proof', {
           p_fulfillment_id: deliveryOrder.fulfillmentId,
           p_delivery_proof_path: proofPath,
+          p_otp_code: otpCode,
         });
         if (error) throw error;
+        if (typeof data !== 'string') throw new Error('GetBuy could not confirm the delivery handoff.');
+        if (data === 'invalid_code' || data === 'locked' || data === 'expired') {
+          setDashboardNotice(data === 'invalid_code'
+            ? 'That handoff code is incorrect. Check with the buyer and try again.'
+            : data === 'locked'
+              ? 'Too many incorrect attempts. Contact GetBuy support before completing this delivery.'
+              : 'The handoff code expired. Ask the buyer to reopen the order and reveal a new code.');
+          return;
+        }
+        if (!['fulfillment_completed', 'order_completed'].includes(data)) {
+          throw new Error('GetBuy could not confirm the delivery completion status.');
+        }
       } else {
-        const { error } = await supabase.rpc('complete_delivery_with_proof', {
+        const { data, error } = await supabase.rpc('complete_delivery_with_proof', {
           p_order_id: deliveryOrder.orderId,
           p_delivery_proof_path: proofPath,
+          p_otp_code: otpCode,
         });
         if (error) throw error;
+        if (typeof data !== 'string') throw new Error('GetBuy could not confirm the delivery handoff.');
+        if (data === 'invalid_code' || data === 'locked' || data === 'expired') {
+          setDashboardNotice(data === 'invalid_code'
+            ? 'That handoff code is incorrect. Check with the buyer and try again.'
+            : data === 'locked'
+              ? 'Too many incorrect attempts. Contact GetBuy support before completing this delivery.'
+              : 'The handoff code expired. Ask the buyer to reopen the order and reveal a new code.');
+          return;
+        }
+        if (data !== 'order_completed') {
+          throw new Error('GetBuy could not confirm the delivery completion status.');
+        }
       }
       setDeliveryOrders((current) => current.map((order) => order.id === orderId
         ? { ...order, status: 'completed', updatedAt: new Date().toISOString() }
@@ -6316,7 +6686,12 @@ function AppContent() {
         delete remaining[orderId];
         return remaining;
       });
-      setDashboardNotice('Delivery photo saved and order marked complete. The buyer can now review the photo and confirm receipt.');
+      setDeliveryOtpDrafts((current) => {
+        const remaining = { ...current };
+        delete remaining[orderId];
+        return remaining;
+      });
+      setDashboardNotice('Handoff code verified and delivery photo saved. The buyer can now review the photo and confirm receipt.');
       try {
         await dispatchOrderProgress(deliveryOrder.orderId);
       } catch (notificationError: unknown) {
@@ -6814,10 +7189,10 @@ function AppContent() {
                 style={[styles.notificationCard, !alert.read_at && styles.notificationCardUnread]}
               >
                 <View style={styles.notificationIcon}>
-                  <Ionicons color="#143A73" name={alert.alert_type === 'back_in_stock' ? 'leaf-outline' : 'warning-outline'} size={21} />
+                  <Ionicons color="#143A73" name={alert.alert_type === 'back_in_stock' ? 'leaf-outline' : alert.alert_type === 'price_changed' ? 'pricetag-outline' : 'warning-outline'} size={21} />
                 </View>
                 <View style={styles.notificationCopy}>
-                  <Text style={styles.notificationTitle}>{alert.alert_type === 'back_in_stock' ? 'Back in stock' : 'Low stock'}</Text>
+                  <Text style={styles.notificationTitle}>{alert.alert_type === 'back_in_stock' ? 'Back in stock' : alert.alert_type === 'price_changed' ? 'Price changed' : 'Low stock'}</Text>
                   <Text style={styles.notificationBody}>{alert.message}</Text>
                   <Text style={styles.notificationTime}>{new Date(alert.created_at).toLocaleString()}</Text>
                 </View>
@@ -7268,12 +7643,13 @@ function AppContent() {
               <Text style={styles.sellerOrderMeta}>{order.deliveryAddress ? `Delivery requested · ${order.deliveryAddress}` : 'Collection details not provided'}</Text>
               <Text style={styles.sellerOrderMeta}>Scheduled · {order.deliveryDate} · {getDeliveryWindowLabel(order.deliverySlot)}</Text>
               {order.orderItems.length > 0 ? order.orderItems.map((item) => {
+                const proposedQuantity = Number(substitutionQuantityDrafts[item.id] || item.quantity);
                 const alternatives = inventory.filter((product) =>
-                  product.id !== item.productId
-                  && product.isAvailable
-                  && Number(product.quantity || 0) >= item.quantity
+                  !item.variantId
+                  && (product.id === item.productId || product.isAvailable)
+                  && Number(product.quantity || 0) + (product.id === item.productId ? item.quantity : 0) >= proposedQuantity
                   && product.unit === item.unit
-                  && getProductUnitPrice(product) === item.unitPrice,
+                  && (!item.blendingRequested || product.blendingAvailable),
                 );
                 return (
                   <View key={item.id} style={styles.sellerSubstitutionItem}>
@@ -7292,9 +7668,26 @@ function AppContent() {
                         ? <Text style={styles.sellerSubstitutionStatus}>Buyer approved the replacement</Text>
                         : item.substitutionStatus === 'declined'
                           ? <Text style={styles.sellerSubstitutionStatus}>Buyer declined the replacement</Text>
+                          : item.substitutionStatus === 'pending_payment'
+                            ? <Text style={styles.sellerSubstitutionStatus}>Waiting for buyer to pay the price difference</Text>
+                            : item.substitutionStatus === 'refund_pending'
+                              ? <Text style={styles.sellerSubstitutionStatus}>Waiting for GetBuy support to process the buyer refund</Text>
                           : null}
                     {['pending', 'accepted', 'preparing'].includes(order.status)
-                      && !['pending', 'accepted'].includes(item.substitutionStatus || '')
+                          && !['pending', 'pending_payment', 'refund_pending', 'accepted'].includes(item.substitutionStatus || '')
+                          && !item.variantId
+                          ? (
+                            <TextInput
+                              accessibilityLabel={`Proposed quantity for ${item.name}`}
+                              keyboardType="decimal-pad"
+                              onChangeText={(value) => setSubstitutionQuantityDrafts((current) => ({ ...current, [item.id]: value.replace(/[^0-9.]/g, '') }))}
+                              placeholder="Proposed quantity"
+                              style={styles.customQuantityInput}
+                              value={substitutionQuantityDrafts[item.id] ?? String(item.quantity)}
+                            />
+                          ) : null}
+                    {['pending', 'accepted', 'preparing'].includes(order.status)
+                          && !['pending', 'pending_payment', 'refund_pending', 'accepted'].includes(item.substitutionStatus || '')
                       && alternatives.length > 0 ? (
                       <View style={styles.substitutionChoices}>
                         {alternatives.slice(0, 3).map((product) => (
@@ -7302,15 +7695,29 @@ function AppContent() {
                             accessibilityRole="button"
                             disabled={Boolean(submittingSubstitutionId)}
                             key={product.id}
-                            onPress={() => void offerSubstitution(order, item, product)}
+                            onPress={() => void offerSubstitution(order, item, product, proposedQuantity)}
                             style={styles.substitutionChoice}
                           >
                             <Text style={styles.substitutionChoiceText}>
-                              {submittingSubstitutionId === `${item.id}:${product.id}` ? 'Sending…' : `Offer ${product.name}`}
+                              {submittingSubstitutionId === `${item.id}:${product.id}`
+                                ? 'Sending…'
+                                : (() => {
+                                  const oldUnitTotal = item.unitPrice + (item.blendingRequested ? item.blendingFee : 0);
+                                  const newUnitTotal = getProductUnitPrice(product) + (item.blendingRequested ? Number(product.blendingFee || 0) : 0);
+                                  const difference = proposedQuantity * newUnitTotal - item.quantity * oldUnitTotal;
+                                  const amountLabel = difference > 0
+                                    ? `+${formatCurrency(difference)}`
+                                    : difference < 0
+                                      ? `−${formatCurrency(Math.abs(difference))}`
+                                      : 'no price change';
+                                  return `Offer ${product.name} · ${amountLabel}`;
+                                })()}
                             </Text>
                           </Pressable>
                         ))}
                       </View>
+                    ) : item.variantId ? (
+                      <Text style={styles.sellerSubstitutionStatus}>Variant items cannot be changed through this substitution option.</Text>
                     ) : null}
                   </View>
                 );
@@ -7321,8 +7728,16 @@ function AppContent() {
               <Text style={styles.sellerOrderMeta}>Scheduled · {order.deliveryDate} · {getDeliveryWindowLabel(order.deliverySlot)}</Text>
               {order.status === 'ready' ? (
                 <View style={styles.sellerOrderActionDone}><Text style={styles.sellerOrderActionDoneText}>Waiting for collection</Text></View>
-              ) : order.status === 'preparing' && order.orderItems.some((item) => item.substitutionStatus === 'pending') ? (
-                <View style={styles.sellerOrderActionDone}><Text style={styles.sellerOrderActionDoneText}>Waiting for buyer substitution decision</Text></View>
+              ) : order.status === 'preparing' && order.orderItems.some((item) => ['pending', 'pending_payment', 'refund_pending'].includes(item.substitutionStatus || '')) ? (
+                <View style={styles.sellerOrderActionDone}>
+                  <Text style={styles.sellerOrderActionDoneText}>
+                    {order.orderItems.some((item) => item.substitutionStatus === 'pending_payment')
+                      ? 'Waiting for the buyer to pay the price difference'
+                      : order.orderItems.some((item) => item.substitutionStatus === 'refund_pending')
+                        ? 'Waiting for GetBuy support to process the buyer refund'
+                        : 'Waiting for the buyer substitution decision'}
+                  </Text>
+                </View>
               ) : actionLabel[order.status] ? (
                 <Pressable onPress={() => advanceSellerOrder(order)} style={styles.sellerOrderAction}>
                   <Text style={styles.sellerOrderActionText}>{actionLabel[order.status]}</Text>
@@ -7343,6 +7758,11 @@ function AppContent() {
               <Text style={styles.groceryName}>{item.name}</Text>
               <Text style={styles.groceryStock}>{item.quantity || '0'} {item.unit || 'item'} base stock{item.variants?.length ? ` · ${item.variants.map((variant) => `${variant.name}: ${variant.stock}`).join(' · ')}` : ''}</Text>
               <Text style={styles.groceryPrice}>{item.price}</Text>
+              {item.priceUpdatedAt && isProductPriceStale(item.priceUpdatedAt) ? (
+                <Text style={styles.sellerSubstitutionStatus}>
+                  Price last reviewed {new Date(item.priceUpdatedAt).toLocaleDateString()}. Review this listing.
+                </Text>
+              ) : null}
             </View>
             <View style={styles.sellerProductActions}>
               <Text style={[styles.sellerStatusPill, item.isAvailable ? styles.sellerStatusReady : styles.sellerStatusPending, styles.sellerListingStatus]}>{item.isAvailable ? 'Available' : 'Unavailable'}</Text>
@@ -7716,15 +8136,33 @@ function AppContent() {
                       ) : (
                         <Text style={styles.deliveryHint}>Add a clear photo at the buyer’s address before completing delivery.</Text>
                       )}
+                      <Text style={styles.deliveryInfoEyebrow}>BUYER HANDOFF CODE</Text>
+                      <TextInput
+                        accessibilityLabel="Enter the buyer's handoff code"
+                        autoCapitalize="characters"
+                        autoCorrect={false}
+                        maxLength={8}
+                        onChangeText={(value) => setDeliveryOtpDrafts((current) => ({
+                          ...current,
+                          [order.id]: value.replace(/[^0-9a-f]/gi, '').toUpperCase(),
+                        }))}
+                        placeholder="8-character code"
+                        style={styles.customQuantityInput}
+                        value={deliveryOtpDrafts[order.id] || ''}
+                      />
                       <Pressable
-                        disabled={!deliveryProofDrafts[order.id] || submittingDeliveryProofId === order.id}
+                        disabled={!deliveryProofDrafts[order.id]
+                          || !/^[0-9A-F]{8}$/.test(deliveryOtpDrafts[order.id] || '')
+                          || submittingDeliveryProofId === order.id}
                         onPress={() => { void finishDeliveryOrder(order.id); }}
-                        style={[styles.deliveryPrimaryButton, (!deliveryProofDrafts[order.id] || submittingDeliveryProofId === order.id) && styles.disabledButton]}
+                        style={[styles.deliveryPrimaryButton, (!deliveryProofDrafts[order.id]
+                          || !/^[0-9A-F]{8}$/.test(deliveryOtpDrafts[order.id] || '')
+                          || submittingDeliveryProofId === order.id) && styles.disabledButton]}
                       >
                         <View style={styles.deliveryPrimaryButtonContent}>
                           <Ionicons color="#FFF" name="checkmark-circle-outline" size={18} />
                           <Text style={styles.deliveryPrimaryButtonText}>
-                            {submittingDeliveryProofId === order.id ? 'Uploading photo…' : 'Mark delivered'}
+                            {submittingDeliveryProofId === order.id ? 'Verifying handoff…' : 'Verify code & mark delivered'}
                           </Text>
                         </View>
                       </Pressable>
@@ -8264,12 +8702,12 @@ function AppContent() {
     const roleLabel = role === 'buyer' ? 'Buyer' : role === 'seller' ? 'Seller' : role === 'delivery' ? 'Delivery partner' : 'Administrator';
     const roleIcon = role === 'buyer' ? 'basket-outline' : role === 'seller' ? 'storefront-outline' : role === 'delivery' ? 'bicycle-outline' : 'grid-outline';
     const roleDescription = role === 'buyer'
-      ? 'Discover fresh finds from growers and shops right in your neighbourhood.'
+      ? 'Shop fresh finds from nearby sellers.'
       : role === 'seller'
-        ? 'Bring your local store online, share your products, and manage orders in one place.'
+        ? 'List products and manage your store orders.'
         : role === 'delivery'
-          ? 'Pick up local orders and get them to nearby customers on your schedule.'
-          : 'Oversee marketplace activity and support your local team.';
+          ? 'Deliver local orders on your schedule.'
+          : 'Manage marketplace operations.';
     return (
       <Shell>
         <View style={styles.authWelcomeTopBar}>
@@ -8284,12 +8722,6 @@ function AppContent() {
           <Text style={styles.authWelcomeTitle}>{role === 'admin' ? 'Welcome back' : 'Welcome to getBuy'}</Text>
           <Text style={styles.authWelcomeRole}>{roleLabel} access</Text>
           <Text style={styles.authWelcomeDescription}>{roleDescription}</Text>
-          <View style={styles.authWelcomePerk}>
-            <Ionicons color="#BFE6D0" name="checkmark-circle" size={17} />
-            <Text style={styles.authWelcomePerkText}>
-              {role === 'buyer' ? 'Fresh picks from sellers near you' : role === 'seller' ? 'Your store, orders, and listings together' : role === 'delivery' ? 'Local deliveries, clearly organized' : 'A dedicated operations workspace'}
-            </Text>
-          </View>
         </View>
         {role === 'admin' ? (
           <>
@@ -9434,11 +9866,20 @@ function AppContent() {
                     {product.storeVerified ? <StoreVerifiedMark /> : null}
                   </View>
                   {product.storeId ? (
-                    <Text style={styles.marketProductRating}>
-                      {storeRatingSummaries[product.storeId]
-                        ? `★ ${storeRatingSummaries[product.storeId].average.toFixed(1)} · ${storeRatingSummaries[product.storeId].count} rating${storeRatingSummaries[product.storeId].count === 1 ? '' : 's'}`
-                        : '☆ No ratings yet'}
-                    </Text>
+                    <>
+                      <Text style={styles.marketProductRating}>
+                        {storeRatingSummaries[product.storeId]
+                          ? `★ ${storeRatingSummaries[product.storeId].average.toFixed(1)} · ${storeRatingSummaries[product.storeId].count} rating${storeRatingSummaries[product.storeId].count === 1 ? '' : 's'}`
+                          : '☆ No ratings yet'}
+                      </Text>
+                      {product.id ? (
+                        <Text style={styles.marketProductRating}>
+                          {productRatingSummaries[product.id]
+                            ? `Product ★ ${productRatingSummaries[product.id].average.toFixed(1)} · ${productRatingSummaries[product.id].count}`
+                            : 'Product · no ratings yet'}
+                        </Text>
+                      ) : null}
+                    </>
                   ) : null}
                   {product.blendingAvailable ? <Text style={styles.marketProductPreparation}>Blending available</Text> : null}
                   <Text style={styles.marketProductMeta}>{product.variants?.length ? `${product.quantity} ${product.unit} base · ${product.variants.length} size option${product.variants.length === 1 ? '' : 's'}` : `${product.quantity} ${product.unit} available`}</Text>
@@ -9628,6 +10069,19 @@ function AppContent() {
             <Text style={styles.detailRatingCaption}>{storeReviewCount ? `${storeReviewCount} verified store review${storeReviewCount === 1 ? '' : 's'}` : 'Store rating'}</Text>
           </View>
           {storeRatingError ? <Text style={styles.authError}>{storeRatingError}</Text> : null}
+          <View style={styles.detailRatingRow}>
+            <Text style={styles.detailRatingStars}>
+              {productDetail.id && productRatingSummaries[productDetail.id]
+                ? `★ ${productRatingSummaries[productDetail.id].average.toFixed(1)}`
+                : '☆ No ratings yet'}
+            </Text>
+            <Text style={styles.detailRatingCaption}>
+              {productDetail.id && productRatingSummaries[productDetail.id]
+                ? `${productRatingSummaries[productDetail.id].count} verified product review${productRatingSummaries[productDetail.id].count === 1 ? '' : 's'}`
+                : 'Product rating'}
+            </Text>
+          </View>
+          {productRatingError ? <Text style={styles.authError}>{productRatingError}</Text> : null}
           <Text style={styles.marketProductPrice}>{formatCurrency(selectedPrice)} / {selectedVariant?.unit || productDetail.unit}</Text>
           <View style={styles.detailMetaRow}>
             <View style={styles.detailMetaItem}><Text style={styles.detailMetaLabel}>CATEGORY</Text><Text style={styles.detailMetaValue}>{productDetail.category}</Text></View>
@@ -9719,6 +10173,27 @@ function AppContent() {
               </View>
               <Text style={styles.storeReviewComment}>{review.review || 'Buyer left a rating without a written comment.'}</Text>
               <Text style={styles.storeVerifiedPurchase}>Verified store purchase</Text>
+            </View>
+          ))}
+        </View>
+        <View style={styles.detailSection}>
+          <View style={styles.detailSectionHeading}>
+            <Text style={styles.detailSectionTitle}>Product reviews</Text>
+            {productDetail.id && productRatingSummaries[productDetail.id]
+              ? <Text style={styles.marketProductLink}>{productRatingSummaries[productDetail.id].count} verified</Text>
+              : null}
+          </View>
+          {productReviewsError ? <Text style={styles.authError}>{productReviewsError}</Text> : null}
+          {!productReviewsError && productReviews.length === 0 ? (
+            <Text style={styles.emptyText}>No verified product reviews yet. Buyers can review after confirming a completed order.</Text>
+          ) : productReviews.slice(0, 3).map((review, index) => (
+            <View key={`${review.created_at}-${index}`} style={styles.storeReviewCard}>
+              <View style={styles.storeReviewHeader}>
+                <Text style={styles.storeReviewBuyer}>{review.buyer_label}</Text>
+                <Text style={styles.storeReviewStars}>{'★'.repeat(Number(review.rating))}{'☆'.repeat(5 - Number(review.rating))}</Text>
+              </View>
+              <Text style={styles.storeReviewComment}>{review.review || 'Buyer left a rating without a written comment.'}</Text>
+              <Text style={styles.storeVerifiedPurchase}>Verified product purchase</Text>
             </View>
           ))}
         </View>
@@ -10345,8 +10820,12 @@ function AppContent() {
                     <Text style={styles.productStore}>Delivery · {order.deliveryDate} · {getDeliveryWindowLabel(order.deliverySlot)}</Text>
                     {order.promoCode ? <Text style={styles.productStore}>Promo {order.promoCode} · −{formatCurrency(order.promoDiscount)}</Text> : null}
                     {order.paymentMethod === 'monnify' ? <Text style={styles.productStore}>{order.paymentSimulated ? 'Test simulation' : 'Monnify payment'} · {order.paymentStatus.replace('_', ' ')}</Text> : null}
-                    {refundRequests.find((refund) => refund.order_id === order.dbId) ? <Text style={styles.productStore}>Refund · {refundRequests.find((refund) => refund.order_id === order.dbId)?.status.replace('_', ' ')}</Text> : null}
-                    {cancellationRequests.find((request) => request.order_id === order.dbId && request.status === 'pending') ? <Text style={styles.productStore}>Cancellation request · awaiting admin review</Text> : null}
+                    {refundRequests.filter((refund) => refund.order_id === order.dbId).slice(0, 1).map((refund) => (
+                      <Text key={refund.id} style={styles.productStore}>Refund · {refund.status.replace('_', ' ')} · {getRefundNextStep(refund)}</Text>
+                    ))}
+                    {cancellationRequests.filter((request) => request.order_id === order.dbId && request.status === 'pending').slice(0, 1).map((request) => (
+                      <Text key={request.id} style={styles.productStore}>Cancellation request · GetBuy support is reviewing it.</Text>
+                    ))}
                     {order.buyerConfirmedAt ? <Text style={styles.productStore}>Delivery receipt confirmed</Text> : null}
                   </View>
                   <Text style={styles.statusText}>{order.status.replace('_', ' ')}</Text>
@@ -10422,19 +10901,51 @@ function AppContent() {
           <Text style={styles.productName}>Delivery · {selectedOrder.deliveryDate} · {getDeliveryWindowLabel(selectedOrder.deliverySlot)}</Text>
           {selectedOrder.promoCode ? <Text style={styles.productStore}>Promo {selectedOrder.promoCode} · {formatCurrency(selectedOrder.promoDiscount)} off</Text> : null}
           {selectedOrder.deliveryFulfillments.map((fulfillment) => (
-            <View key={`tracking-fulfillment-${fulfillment.id}`} style={styles.deliveryFeeSummaryRow}>
-              <View style={styles.productCopy}>
-                <Text style={styles.productName}>{fulfillment.marketArea}</Text>
-                <Text style={styles.productStore}>
-                  {fulfillment.riderName ? `Rider · ${fulfillment.riderName} · ` : ''}
-                  {fulfillment.status.replace(/_/g, ' ')}
+            <View key={`tracking-fulfillment-${fulfillment.id}`}>
+              <View style={styles.deliveryFeeSummaryRow}>
+                <View style={styles.productCopy}>
+                  <Text style={styles.productName}>{fulfillment.marketArea}</Text>
+                  <Text style={styles.productStore}>
+                    {fulfillment.riderName ? `Rider · ${fulfillment.riderName} · ` : ''}
+                    {fulfillment.status.replace(/_/g, ' ')}
+                  </Text>
+                </View>
+                <Text style={styles.productPrice}>
+                  {formatCurrency(fulfillment.offeredFee ?? fulfillment.recommendedFee)}
                 </Text>
               </View>
-              <Text style={styles.productPrice}>
-                {formatCurrency(fulfillment.offeredFee ?? fulfillment.recommendedFee)}
-              </Text>
+              {role === 'buyer' && fulfillment.status === 'out_for_delivery' ? (
+                <View style={styles.featureCard}>
+                  {buyerDeliveryOtps[fulfillment.id] ? (
+                    <Text style={styles.orderStatusText}>
+                      Handoff code · {buyerDeliveryOtps[fulfillment.id]}
+                    </Text>
+                  ) : (
+                    <SecondaryButton
+                      label={loadingBuyerDeliveryOtpId === fulfillment.id ? 'Loading code…' : 'Show rider handoff code'}
+                      disabled={Boolean(loadingBuyerDeliveryOtpId)}
+                      onPress={() => void revealBuyerDeliveryOtp(selectedOrder.dbId, fulfillment.id)}
+                    />
+                  )}
+                  <Text style={styles.productStore}>Share this one-time code with the assigned rider only when your order is handed to you.</Text>
+                </View>
+              ) : null}
             </View>
           ))}
+          {role === 'buyer' && selectedOrder.status === 'out_for_delivery' && selectedOrder.deliveryFulfillments.length === 0 ? (
+            <View style={styles.featureCard}>
+              {buyerDeliveryOtps[selectedOrder.dbId] ? (
+                <Text style={styles.orderStatusText}>Handoff code · {buyerDeliveryOtps[selectedOrder.dbId]}</Text>
+              ) : (
+                <SecondaryButton
+                  label={loadingBuyerDeliveryOtpId === selectedOrder.dbId ? 'Loading code…' : 'Show rider handoff code'}
+                  disabled={Boolean(loadingBuyerDeliveryOtpId)}
+                  onPress={() => void revealBuyerDeliveryOtp(selectedOrder.dbId, null)}
+                />
+              )}
+              <Text style={styles.productStore}>Share this one-time code with the assigned rider only when your order is handed to you.</Text>
+            </View>
+          ) : null}
           {role === 'buyer' && selectedOrder.deliveryFulfillments.some((fulfillment) => fulfillment.riderId) ? (
             selectedOrder.deliveryFulfillments.filter((fulfillment) => fulfillment.riderId).map((fulfillment) => (
               <SecondaryButton
@@ -10475,18 +10986,44 @@ function AppContent() {
                 {item.substitutionOffer ? (
                   item.substitutionOffer.status === 'pending' ? (
                     <View style={styles.substitutionBuyerOffer}>
-                      <Text style={styles.substitutionOfferText}>Seller suggests {item.substitutionOffer.product.name} at the same price.</Text>
+                      <Text style={styles.substitutionOfferText}>
+                        Seller suggests {item.substitutionOffer.quantity} × {item.substitutionOffer.product.name} at {formatCurrency(item.substitutionOffer.unitPrice)} per {item.substitutionOffer.product.unit || 'item'}.
+                      </Text>
+                      <Text style={styles.substitutionOfferText}>
+                        {item.substitutionOffer.priceDifference > 0
+                          ? `Additional payment · ${formatCurrency(item.substitutionOffer.priceDifference)}`
+                          : item.substitutionOffer.priceDifference < 0
+                            ? `Refund to you · ${formatCurrency(Math.abs(item.substitutionOffer.priceDifference))}`
+                            : 'No price difference'}
+                      </Text>
                       <View style={styles.substitutionResponseRow}>
-                        <Pressable accessibilityRole="button" onPress={() => void respondToSubstitution(selectedOrder, item, true)} style={styles.substitutionAcceptButton}>
+                        <Pressable accessibilityRole="button" disabled={isSubmittingOrder} onPress={() => void respondToSubstitution(selectedOrder, item, true)} style={styles.substitutionAcceptButton}>
                           <Text style={styles.substitutionAcceptText}>Accept</Text>
                         </Pressable>
-                        <Pressable accessibilityRole="button" onPress={() => void respondToSubstitution(selectedOrder, item, false)} style={styles.substitutionDeclineButton}>
+                        <Pressable accessibilityRole="button" disabled={isSubmittingOrder} onPress={() => void respondToSubstitution(selectedOrder, item, false)} style={styles.substitutionDeclineButton}>
                           <Text style={styles.substitutionDeclineText}>Decline</Text>
                         </Pressable>
                       </View>
                     </View>
+                  ) : item.substitutionOffer.status === 'pending_payment' ? (
+                    <View>
+                      <Text style={styles.substitutionOfferText}>
+                        You approved the change. The seller is waiting for the additional {formatCurrency(item.substitutionOffer.priceDifference)} payment.
+                      </Text>
+                      {item.substitutionOffer.paymentId ? (
+                        <SecondaryButton
+                          label={isSubmittingOrder ? 'Opening Monnify…' : 'Pay price difference'}
+                          disabled={isSubmittingOrder}
+                          onPress={() => void startAdjustmentPayment(selectedOrder, item.substitutionOffer!.paymentId!)}
+                        />
+                      ) : null}
+                    </View>
+                  ) : item.substitutionOffer.status === 'refund_pending' ? (
+                    <Text style={styles.substitutionOfferText}>
+                      You approved the change. GetBuy support is processing the {formatCurrency(Math.abs(item.substitutionOffer.priceDifference))} refund before the seller continues.
+                    </Text>
                   ) : item.substitutionOffer.status === 'accepted'
-                    ? <Text style={styles.substitutionOfferText}>Replacement approved: {item.name}</Text>
+                    ? <Text style={styles.substitutionOfferText}>{getAcceptedSubstitutionMessage(selectedOrder, item)}</Text>
                     : <Text style={styles.substitutionOfferText}>You declined the suggested replacement.</Text>
                 ) : null}
               </View>
@@ -10540,7 +11077,7 @@ function AppContent() {
             <Text style={styles.productName}>Need to cancel this order?</Text>
             <Text style={styles.productStore}>Orders cancel automatically before seller acceptance. Later requests are reviewed by GetBuy support.</Text>
             {cancellationRequests.some((request) => request.order_id === selectedOrder.dbId && request.status === 'pending') ? (
-              <Text style={styles.dashboardNotice}>Your cancellation request is awaiting admin review.</Text>
+              <Text style={styles.dashboardNotice}>Your cancellation request is with GetBuy support for review. No further action is needed while it is pending.</Text>
             ) : (
               <>
                 <Field
@@ -10554,12 +11091,13 @@ function AppContent() {
             )}
           </View>
         ) : null}
-        {refundRequests.find((refund) => refund.order_id === selectedOrder.dbId) ? (
-          <View style={styles.featureCard}>
-            <Text style={styles.productName}>Refund status · {refundRequests.find((refund) => refund.order_id === selectedOrder.dbId)?.status.replace('_', ' ')}</Text>
-            <Text style={styles.productStore}>{refundRequests.find((refund) => refund.order_id === selectedOrder.dbId)?.admin_note || 'Online refunds are processed manually by GetBuy support.'}</Text>
+        {refundRequests.filter((refund) => refund.order_id === selectedOrder.dbId).slice(0, 1).map((refund) => (
+          <View key={refund.id} style={styles.featureCard}>
+            <Text style={styles.productName}>Refund status · {refund.status.replace('_', ' ')}</Text>
+            <Text style={styles.productStore}>{getRefundNextStep(refund)}</Text>
+            {refund.admin_note ? <Text style={styles.productStore}>Support update · {refund.admin_note}</Text> : null}
           </View>
-        ) : null}
+        ))}
         {cancellationRequests.find((request) => request.order_id === selectedOrder.dbId && request.status !== 'pending') ? (
           <View style={styles.featureCard}>
             <Text style={styles.productName}>Cancellation · {cancellationRequests.find((request) => request.order_id === selectedOrder.dbId && request.status !== 'pending')?.status}</Text>
@@ -10606,6 +11144,42 @@ function AppContent() {
                     label={submittingReviewKey === key ? 'Saving review…' : savedReview ? 'Update review' : 'Submit review'}
                     disabled={Boolean(submittingReviewKey)}
                     onPress={() => void submitStoreReview(selectedOrder, storeId)}
+                  />
+                </View>
+              );
+            })}
+            <Text style={styles.dashboardSectionTitle}>Rate your products</Text>
+            {selectedOrder.items.filter((item) => item.orderItemId).map((item) => {
+              const savedReview = selectedOrder.productReviews.find((review) => review.orderItemId === item.orderItemId);
+              const key = `${selectedOrder.id}:${item.orderItemId}`;
+              const draft = reviewDrafts[key] || { rating: savedReview?.rating || 5, review: savedReview?.review || '' };
+              return (
+                <View key={item.orderItemId} style={styles.featureCard}>
+                  <Text style={styles.productName}>{item.name}</Text>
+                  <View style={styles.ratingChoices}>
+                    {[1, 2, 3, 4, 5].map((rating) => (
+                      <Pressable
+                        accessibilityLabel={`Rate ${item.name} ${rating} out of 5`}
+                        accessibilityRole="button"
+                        key={rating}
+                        onPress={() => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, rating } }))}
+                        style={[styles.ratingChoice, rating <= draft.rating && styles.ratingChoiceSelected]}
+                      >
+                        <Text style={[styles.ratingChoiceText, rating <= draft.rating && styles.ratingChoiceTextSelected]}>★</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <Field
+                    label="Product review (optional)"
+                    value={draft.review}
+                    onChangeText={(review) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, review } }))}
+                    placeholder="Share a few words about this product"
+                    multiline
+                  />
+                  <PrimaryButton
+                    label={submittingReviewKey === key ? 'Saving review…' : savedReview ? 'Update review' : 'Submit review'}
+                    disabled={Boolean(submittingReviewKey)}
+                    onPress={() => void submitProductReview(selectedOrder, item)}
                   />
                 </View>
               );
@@ -11365,23 +11939,23 @@ const styles = StyleSheet.create({
   deleteActionText: { color: '#B14C4C', fontSize: 12, fontWeight: '700' },
   formHint: { color: '#7D91A8', fontSize: 12, marginTop: 10, textAlign: 'center' },
   authError: { color: '#B14C4C', fontSize: 13, lineHeight: 18, marginTop: 12, textAlign: 'center' },
-  authWelcomeTopBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 14, marginTop: 4 },
-  authWelcomeHero: { backgroundColor: '#143A73', borderRadius: 28, marginTop: 12, overflow: 'hidden', padding: 24 },
+  authWelcomeTopBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8, marginTop: 4 },
+  authWelcomeHero: { backgroundColor: '#143A73', borderRadius: 28, marginTop: 8, overflow: 'hidden', padding: 20 },
   authWelcomeOrb: { backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 100, height: 190, position: 'absolute', right: -54, top: -64, width: 190 },
   authWelcomeOrbSmall: { backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 70, bottom: -52, height: 140, position: 'absolute', right: 34, width: 140 },
   authWelcomeEyebrow: { color: '#BFD9F6', fontSize: 11, fontWeight: '800', letterSpacing: 1.5 },
-  authWelcomeIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 28, height: 58, justifyContent: 'center', marginTop: 28, width: 58 },
+  authWelcomeIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 25, height: 52, justifyContent: 'center', marginTop: 16, width: 52 },
   authWelcomeIconText: { color: '#143A73', fontSize: 28, fontWeight: '800' },
-  authWelcomeTitle: { color: '#FFF', fontSize: 32, fontWeight: '800', letterSpacing: -0.8, marginTop: 22 },
-  authWelcomeRole: { alignSelf: 'flex-start', backgroundColor: '#28518A', borderRadius: 999, color: '#D9EAFD', fontSize: 12, fontWeight: '700', marginTop: 10, overflow: 'hidden', paddingHorizontal: 12, paddingVertical: 6, textTransform: 'uppercase' },
-  authWelcomeDescription: { color: '#E1EDFC', fontSize: 16, lineHeight: 24, marginTop: 18 },
+  authWelcomeTitle: { color: '#FFF', fontSize: 30, fontWeight: '800', letterSpacing: -0.8, marginTop: 14 },
+  authWelcomeRole: { alignSelf: 'flex-start', backgroundColor: '#28518A', borderRadius: 999, color: '#D9EAFD', fontSize: 11, fontWeight: '700', marginTop: 8, overflow: 'hidden', paddingHorizontal: 12, paddingVertical: 5, textTransform: 'uppercase' },
+  authWelcomeDescription: { color: '#E1EDFC', fontSize: 14, lineHeight: 20, marginTop: 12 },
   authWelcomePerk: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 24, paddingHorizontal: 12, paddingVertical: 11 },
   authWelcomePerkCheck: { color: '#BFE6D0', fontSize: 15, fontWeight: '800', marginRight: 8 },
   authWelcomePerkText: { color: '#F3F8FF', flexShrink: 1, fontSize: 12, fontWeight: '600' },
-  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 20, minHeight: 56, paddingHorizontal: 16, shadowColor: '#071D36', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
+  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 14, minHeight: 56, paddingHorizontal: 16, shadowColor: '#071D36', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
   authWelcomePrimaryText: { color: '#FFF', flexShrink: 1, fontSize: 16, fontWeight: '800', textAlign: 'center' },
   authWelcomeArrow: { marginLeft: 10 },
-  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 14, borderWidth: 1, justifyContent: 'center', marginTop: 12, minHeight: 52, paddingHorizontal: 16 },
+  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 14, borderWidth: 1, justifyContent: 'center', marginTop: 8, minHeight: 52, paddingHorizontal: 16 },
   authWelcomeSecondaryText: { color: '#143A73', fontSize: 15, fontWeight: '700' },
   authWelcomeAdminNote: { color: '#536A86', fontSize: 13, lineHeight: 20, marginTop: 18, textAlign: 'center' },
   rememberLoginRow: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', marginBottom: 14, marginTop: -4, minHeight: 36, paddingRight: 8 },

@@ -4,6 +4,7 @@ import {
   getEnvironment,
   getMonnifyBaseUrl,
   getMonnifyOrder,
+  verifyMonnifyAdjustmentPayment,
   verifyMonnifyPayment,
 } from '../_shared/monnify.ts';
 import { parseMonnifyReturnTarget } from '../_shared/monnify-return.ts';
@@ -25,6 +26,43 @@ Deno.serve(async (request) => {
       const requestUrl = new URL(request.url);
       const orderId = requestUrl.searchParams.get('order_id');
       if (!orderId) return new Response('Missing order reference.', { status: 400 });
+      const adjustmentId = requestUrl.searchParams.get('adjustment_id');
+      if (adjustmentId) {
+        const { data: payment, error: paymentError } = await admin.from('order_adjustment_payments')
+          .select('id, order_id, buyer_id, amount, payment_reference, status')
+          .eq('id', adjustmentId)
+          .eq('order_id', orderId)
+          .maybeSingle();
+        if (paymentError) throw paymentError;
+        if (!payment) return new Response('Order adjustment not found.', { status: 404 });
+        await verifyMonnifyAdjustmentPayment(env, admin, payment);
+        const returnTarget = parseMonnifyReturnTarget(
+          requestUrl.searchParams.get('return_url') || 'getbuy://monnify-return',
+        );
+        if (!returnTarget) return new Response('Unsupported app return URL.', { status: 400 });
+        if (returnTarget.kind === 'browser') {
+          const orderIdJson = JSON.stringify(orderId).replace(/</g, '\\u003c');
+          const adjustmentIdJson = JSON.stringify(adjustmentId).replace(/</g, '\\u003c');
+          return new Response(
+            `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment update</title><body style="font-family:system-ui,sans-serif;padding:2rem;color:#143A73"><h1>Payment update received</h1><p>Returning to GetBuy…</p><button onclick="window.close()">Return to GetBuy</button><script>try{window.opener?.postMessage({type:'monnify-payment-return',orderId:${orderIdJson},adjustmentId:${adjustmentIdJson}},'*');setTimeout(()=>window.close(),300)}catch{}</script></body></html>`,
+            { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
+          );
+        }
+        const returnUrl = returnTarget.url;
+        returnUrl.searchParams.set('order_id', orderId);
+        returnUrl.searchParams.set('adjustment_id', adjustmentId);
+        const appReturnUrl = returnUrl.toString();
+        const appReturnUrlJson = JSON.stringify(appReturnUrl).replace(/</g, '\\u003c');
+        const appReturnUrlHtml = appReturnUrl
+          .replace(/&/g, '&amp;')
+          .replace(/"/g, '&quot;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;');
+        return new Response(
+          `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Returning to GetBuy</title><body style="font-family:system-ui,sans-serif;padding:2rem;color:#143A73"><h1>Payment update received</h1><p>Returning to GetBuy…</p><a href="${appReturnUrlHtml}">Open GetBuy</a><script>window.location.replace(${appReturnUrlJson})</script></body></html>`,
+          { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
+        );
+      }
       const order = await getMonnifyOrder(admin, orderId);
       if (!order) return new Response('Order not found.', { status: 404 });
       await verifyMonnifyPayment(env, admin, order);
@@ -108,6 +146,16 @@ Deno.serve(async (request) => {
     const paymentReference = body.eventData?.paymentReference || body.paymentReference;
     if (!paymentReference || typeof paymentReference !== 'string') {
       return respond({ error: 'Monnify payment reference is missing.' }, 400);
+    }
+
+    const { data: adjustmentPayment, error: adjustmentPaymentError } = await admin.from('order_adjustment_payments')
+      .select('id, order_id, buyer_id, amount, payment_reference, status')
+      .eq('payment_reference', paymentReference)
+      .maybeSingle();
+    if (adjustmentPaymentError) throw adjustmentPaymentError;
+    if (adjustmentPayment) {
+      const paid = await verifyMonnifyAdjustmentPayment(env, admin, adjustmentPayment);
+      return respond({ received: true, paid, order_id: adjustmentPayment.order_id });
     }
 
     const { data: order, error } = await admin.from('orders')

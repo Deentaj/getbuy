@@ -3,7 +3,7 @@
     "name": "GetBuy",
     "slug": "getbuy",
     "scheme": "getbuy",
-    "version": "1.0.5",
+    "version": "1.0.6",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "extra": {
@@ -42,7 +42,7 @@
     ],
     "android": {
       "package": "com.getbuy.app",
-      "versionCode": 6,
+      "versionCode": 7,
       "splash": {
         "image": "./assets/splash-icon.png",
         "resizeMode": "contain",

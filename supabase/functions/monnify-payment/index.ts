@@ -6,6 +6,7 @@ import {
   getEnvironment,
   getMonnifyBaseUrl,
   getMonnifyOrder,
+  verifyMonnifyAdjustmentPayment,
   verifyMonnifyPayment,
 } from '../_shared/monnify.ts';
 import { parseMonnifyReturnTarget } from '../_shared/monnify-return.ts';
@@ -153,6 +154,7 @@ Deno.serve(async (request) => {
     const payload = await request.json() as {
       action?: string;
       order_id?: string;
+      payment_id?: string;
       delivery_address?: string;
       product_ids?: string[];
       cart_items?: Array<{
@@ -289,6 +291,110 @@ Deno.serve(async (request) => {
       if (!order || order.buyer_id !== userData.user.id) return respond({ error: 'Order not found.' }, 404);
       const paid = await verifyMonnifyPayment(env, admin, order);
       return respond({ paid, order_id: order.id, cancelled: order.status === 'cancelled' });
+    }
+
+    if (payload.action === 'start_adjustment_payment') {
+      if (!payload.payment_id) return respond({ error: 'An order adjustment payment ID is required.' }, 400);
+      if (payload.payment_method !== 'bank_transfer' && payload.payment_method !== 'card') {
+        return respond({ error: 'Choose a supported Monnify payment method.' }, 400);
+      }
+      const returnUrl = payload.return_url || 'getbuy://monnify-return';
+      if (!parseMonnifyReturnTarget(returnUrl)) {
+        return respond({ error: 'The payment return link is not supported. Update GetBuy and try again.' }, 400);
+      }
+      const { data: payment, error: paymentError } = await admin.from('order_adjustment_payments')
+        .select('id, order_id, order_item_id, buyer_id, store_id, amount, payment_reference, status')
+        .eq('id', payload.payment_id)
+        .maybeSingle();
+      if (paymentError) throw paymentError;
+      if (!payment || payment.buyer_id !== userData.user.id) {
+        return respond({ error: 'Order adjustment payment not found.' }, 404);
+      }
+      if (payment.status === 'paid') {
+        return respond({ payment_id: payment.id, order_id: payment.order_id, paid: true });
+      }
+      if (await verifyMonnifyAdjustmentPayment(env, admin, payment)) {
+        return respond({ payment_id: payment.id, order_id: payment.order_id, paid: true });
+      }
+      const { data: offer, error: offerError } = await admin.from('order_item_substitutions')
+        .select('order_item_id')
+        .eq('order_item_id', payment.order_item_id)
+        .eq('adjustment_payment_id', payment.id)
+        .eq('status', 'pending_payment')
+        .maybeSingle();
+      if (offerError) throw offerError;
+      const order = await getMonnifyOrder(admin, payment.order_id);
+      if (!offer || !order || order.buyer_id !== userData.user.id
+        || order.payment_status !== 'paid' || !['pending', 'accepted', 'preparing'].includes(order.status)) {
+        return respond({ error: 'This order adjustment is not ready for payment.' }, 409);
+      }
+      if (!userData.user.email) {
+        return respond({ error: 'Your account needs a confirmed email address for Monnify checkout.' }, 400);
+      }
+      const { data: subaccount, error: subaccountError } = await admin.from('store_monnify_subaccounts')
+        .select('sub_account_code')
+        .eq('store_id', payment.store_id)
+        .maybeSingle();
+      if (subaccountError) throw subaccountError;
+      if (!subaccount?.sub_account_code) {
+        return respond({ error: 'The seller payment account is not configured for this order adjustment.' }, 409);
+      }
+      const { data: profile, error: profileError } = await admin.from('profiles')
+        .select('full_name').eq('id', userData.user.id).maybeSingle();
+      if (profileError) throw profileError;
+      const accessToken = await getAccessToken(env);
+      const redirectUrl = new URL(`${env.supabaseUrl}/functions/v1/monnify-webhook`);
+      redirectUrl.searchParams.set('order_id', order.id);
+      redirectUrl.searchParams.set('adjustment_id', payment.id);
+      redirectUrl.searchParams.set('return_url', returnUrl);
+      const response = await fetch(`${getMonnifyBaseUrl()}/api/v1/merchant/transactions/init-transaction`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          amount: Number(payment.amount),
+          customerName: profile?.full_name || userData.user.email,
+          customerEmail: userData.user.email,
+          paymentReference: payment.payment_reference,
+          paymentDescription: `GetBuy order adjustment ${order.id.slice(0, 8)}`,
+          currencyCode: 'NGN',
+          contractCode: env.contractCode,
+          redirectUrl: redirectUrl.toString(),
+          paymentMethods: [payload.payment_method === 'bank_transfer' ? 'ACCOUNT_TRANSFER' : 'CARD'],
+          incomeSplitConfig: [{
+            subAccountCode: subaccount.sub_account_code,
+            splitAmount: Number(payment.amount),
+            feeBearer: false,
+          }],
+        }),
+      });
+      const transaction = await response.json();
+      const checkoutUrl = transaction?.responseBody?.checkoutUrl;
+      if (!response.ok || transaction.requestSuccessful !== true || typeof checkoutUrl !== 'string') {
+        const providerMessage = [transaction?.responseMessage, transaction?.responseBody?.message]
+          .filter((message): message is string => typeof message === 'string' && message.trim().length > 0)
+          .join(': ');
+        throw new Error(`Monnify adjustment checkout failed (${response.status})${providerMessage ? `: ${providerMessage}` : '.'}`);
+      }
+      return respond({
+        payment_id: payment.id,
+        order_id: order.id,
+        amount: Number(payment.amount),
+        checkout_url: checkoutUrl,
+      });
+    }
+
+    if (payload.action === 'verify_adjustment') {
+      if (!payload.payment_id) return respond({ error: 'An order adjustment payment ID is required.' }, 400);
+      const { data: payment, error: paymentError } = await admin.from('order_adjustment_payments')
+        .select('id, order_id, buyer_id, amount, payment_reference, status')
+        .eq('id', payload.payment_id)
+        .maybeSingle();
+      if (paymentError) throw paymentError;
+      if (!payment || payment.buyer_id !== userData.user.id) {
+        return respond({ error: 'Order adjustment payment not found.' }, 404);
+      }
+      const paid = await verifyMonnifyAdjustmentPayment(env, admin, payment);
+      return respond({ paid, order_id: payment.order_id, payment_id: payment.id });
     }
     return respond({ error: 'A valid payment action is required.' }, 400);
   } catch (error) {

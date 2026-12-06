@@ -21,6 +21,15 @@ export type MonnifyOrder = {
   promo_discount: number;
 };
 
+export type MonnifyAdjustmentPayment = {
+  id: string;
+  order_id: string;
+  buyer_id: string;
+  amount: number;
+  payment_reference: string;
+  status: string;
+};
+
 export function getEnvironment(): MonnifyEnvironment {
   const requiredSetting = (key: string) => {
     const value = Deno.env.get(key);
@@ -101,6 +110,48 @@ export async function verifyMonnifyPayment(
     p_amount_paid: amountPaid,
   });
   if (error) throw new Error(`Payment was verified by Monnify but could not be recorded: ${error.message}`);
+  return true;
+}
+
+export async function verifyMonnifyAdjustmentPayment(
+  env: MonnifyEnvironment,
+  admin: SupabaseClient,
+  payment: MonnifyAdjustmentPayment,
+) {
+  if (payment.status === 'paid') return true;
+  if (payment.status !== 'pending' || !payment.payment_reference) {
+    throw new Error('This order adjustment is not awaiting a Monnify payment.');
+  }
+
+  const token = await getAccessToken(env);
+  const query = new URLSearchParams({ paymentReference: payment.payment_reference });
+  const response = await fetch(`${getMonnifyBaseUrl()}/api/v2/merchant/transactions/query?${query}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const payload = await response.json();
+  if (!response.ok || payload.requestSuccessful !== true) {
+    throw new Error('Monnify could not verify this adjustment payment yet.');
+  }
+  const transaction = payload.responseBody;
+  if (transaction?.paymentStatus !== 'PAID') return false;
+  const returnedCurrency = transaction.currencyCode ?? transaction.currency;
+  if (returnedCurrency != null
+    && (typeof returnedCurrency !== 'string' || returnedCurrency.toUpperCase() !== 'NGN')) {
+    throw new Error('Monnify returned a transaction that does not match this order adjustment.');
+  }
+  const amountPaid = Number(transaction.amountPaid);
+  if (!Number.isFinite(amountPaid) || Math.abs(amountPaid - Number(payment.amount)) > 0.01) {
+    throw new Error('Monnify returned an amount that does not match this order adjustment.');
+  }
+
+  const { error } = await admin.rpc('admin_record_monnify_adjustment_payment', {
+    p_payment_id: payment.id,
+    p_payment_reference: payment.payment_reference,
+    p_amount_paid: amountPaid,
+  });
+  if (error) {
+    throw new Error(`Payment was verified by Monnify but could not be recorded: ${error.message}`);
+  }
   return true;
 }
 

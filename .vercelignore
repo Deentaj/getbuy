@@ -1,0 +1,16 @@
+.env
+.env.*
+!.env.example
+.mcp.json
+.vercel/
+node_modules/
+.expo/
+.tmp-feature-ios-check/
+android/
+ios/
+dist/
+dist-web/
+web-build/
+supabase/.temp/
+GetBuy-*.apk
+assets/getbuy-flyer.svg
