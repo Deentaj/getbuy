@@ -48,9 +48,9 @@ const SUPPORT_EMAIL = 'support@getbuy.com.ng';
 const SUPPORT_PHONE = '09031100058';
 const SUPPORT_ADDRESS = 'Cheif palace Abuja';
 const PAYMENT_SIMULATOR_AVAILABLE = __DEV__;
-const EMAIL_OTP_MAX_LENGTH = 4;
+const EMAIL_OTP_MAX_LENGTH = 6;
 const EMAIL_OTP_EXPIRY_MINUTES = 10;
-const isValidEmailOtp = (token: string) => /^\d{4}$/.test(token);
+const isValidEmailOtp = (token: string) => /^\d{6}$/.test(token);
 const WEB_PUSH_PUBLIC_KEY = typeof Constants.expoConfig?.extra?.webPushVapidPublicKey === 'string'
   ? Constants.expoConfig.extra.webPushVapidPublicKey
   : undefined;
@@ -8953,7 +8953,7 @@ function AppContent() {
         <Text style={styles.accountDescription}>
           Enter the code we sent to {email.trim()} to verify your email and finish creating your account.
         </Text>
-        <Text style={styles.fieldLabel}>4-digit email verification code (required)</Text>
+        <Text style={styles.fieldLabel}>6-digit email verification code (required)</Text>
         <OtpCodeInput
           accessibilityLabel="Email verification code"
           onChangeText={setSignupCode}
@@ -9046,7 +9046,7 @@ function AppContent() {
         <Text style={styles.accountDescription}>
           We’ve sent a verification code to {email.trim()}. Enter the code below to continue.
         </Text>
-        <Text style={styles.fieldLabel}>4-digit verification code (required)</Text>
+        <Text style={styles.fieldLabel}>6-digit verification code (required)</Text>
         <OtpCodeInput
           accessibilityLabel="Password reset verification code"
           onChangeText={setRecoveryCode}
