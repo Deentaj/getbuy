@@ -16,7 +16,10 @@ import { TERMS_LAST_UPDATED, TERMS_SECTIONS } from './legal/terms';
 import {
   getLoginErrorMessage,
   INVALID_EMAIL_ADDRESS_MESSAGE,
+  INVALID_NIGERIAN_PHONE_MESSAGE,
+  isValidNigerianMobileNumber,
   isValidEmailAddress,
+  normalizeNigerianMobileNumber,
 } from './supabase/functions/_shared/auth-validation';
 import { decodeAndValidateImage } from './supabase/functions/_shared/image-validation';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
@@ -45,8 +48,9 @@ const SUPPORT_EMAIL = 'support@getbuy.com.ng';
 const SUPPORT_PHONE = '09031100058';
 const SUPPORT_ADDRESS = 'Cheif palace Abuja';
 const PAYMENT_SIMULATOR_AVAILABLE = __DEV__;
-const EMAIL_OTP_MAX_LENGTH = 8;
-const isValidEmailOtp = (token: string) => /^\d{6,8}$/.test(token);
+const EMAIL_OTP_MAX_LENGTH = 4;
+const EMAIL_OTP_EXPIRY_MINUTES = 10;
+const isValidEmailOtp = (token: string) => /^\d{4}$/.test(token);
 const WEB_PUSH_PUBLIC_KEY = typeof Constants.expoConfig?.extra?.webPushVapidPublicKey === 'string'
   ? Constants.expoConfig.extra.webPushVapidPublicKey
   : undefined;
@@ -323,6 +327,7 @@ type Screen =
   | 'roleChoice'
   | 'auth'
   | 'create'
+  | 'emailVerified'
   | 'signin'
   | 'verifySignup'
   | 'ninVerification'
@@ -1340,6 +1345,7 @@ function AppContent() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [isEmailInvalid, setIsEmailInvalid] = useState(false);
+  const [signupStep, setSignupStep] = useState<1 | 2>(1);
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [signupPhone, setSignupPhone] = useState('');
@@ -1570,6 +1576,10 @@ function AppContent() {
 
   useEffect(() => {
     currentScreen.current = screen;
+  }, [screen]);
+
+  useEffect(() => {
+    if (screen === 'create') setSignupStep(1);
   }, [screen]);
 
   useEffect(() => {
@@ -4891,6 +4901,10 @@ function AppContent() {
       setAuthError('Enter your first name and surname.');
       return;
     }
+    if (!isValidEmailAddress(email)) {
+      setAuthError(INVALID_EMAIL_ADDRESS_MESSAGE);
+      return;
+    }
     if (password.length < 8) {
       setAuthError('Choose a password with at least 8 characters.');
       return;
@@ -4899,8 +4913,9 @@ function AppContent() {
       setAuthError('Passwords do not match.');
       return;
     }
-    if ((role === 'buyer' || role === 'seller' || role === 'delivery') && signupPhone.replace(/\D/g, '').length < 10) {
-      setAuthError('Enter a valid phone number with at least 10 digits.');
+    const normalizedPhone = normalizeNigerianMobileNumber(signupPhone);
+    if ((role === 'buyer' || role === 'seller' || role === 'delivery') && !normalizedPhone) {
+      setAuthError(INVALID_NIGERIAN_PHONE_MESSAGE);
       return;
     }
     setIsSubmittingAuth(true);
@@ -4914,7 +4929,7 @@ function AppContent() {
             role,
             terms_accepted_at: new Date().toISOString(),
             terms_version: TERMS_LAST_UPDATED,
-            ...(role === 'buyer' || role === 'seller' || role === 'delivery' ? { phone_number: signupPhone.trim() } : {}),
+            ...(role === 'buyer' || role === 'seller' || role === 'delivery' ? { phone_number: normalizedPhone } : {}),
           },
         },
       });
@@ -4976,13 +4991,8 @@ function AppContent() {
       setSignupNotice('');
       const createdRole = role || 'buyer';
       setRole(createdRole);
-      if (checkoutAfterAuth.current && createdRole === 'buyer') {
-        checkoutAfterAuth.current = false;
-        await routeAuthenticatedAccount(data.session.user.id, createdRole, 'checkout');
-      } else {
-        const nextScreen = createdRole === 'seller' ? 'sellerSetup' : createdRole === 'delivery' ? 'deliverySetup' : 'location';
-        await routeAuthenticatedAccount(data.session.user.id, createdRole, nextScreen);
-      }
+      setAuthError('');
+      setScreen('emailVerified');
     } catch (error: unknown) {
       setAuthError(getErrorMessage(error, 'That verification code is invalid or expired.'));
     } finally {
@@ -5010,6 +5020,52 @@ function AppContent() {
     } finally {
       setIsSendingSignupCode(false);
     }
+  };
+
+  const continueAfterEmailVerified = async () => {
+    if (!currentUserId) {
+      setAuthError('Your email is verified, but your sign-in session could not be restored. Please sign in.');
+      return;
+    }
+    setIsSubmittingAuth(true);
+    setAuthError('');
+    try {
+      const createdRole = role || 'buyer';
+      const nextScreen = checkoutAfterAuth.current && createdRole === 'buyer'
+        ? 'checkout'
+        : createdRole === 'seller'
+          ? 'sellerSetup'
+          : createdRole === 'delivery'
+            ? 'deliverySetup'
+            : 'location';
+      checkoutAfterAuth.current = false;
+      await routeAuthenticatedAccount(currentUserId, createdRole, nextScreen);
+    } catch (error: unknown) {
+      setAuthError(getErrorMessage(error, 'Email verified, but we could not finish setting up your account.'));
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const continueSignupDetails = () => {
+    setAuthError('');
+    if (!firstName.trim() || !surname.trim()) {
+      setAuthError('First name and surname are required.');
+      return;
+    }
+    if (!isValidEmailAddress(email)) {
+      setAuthError(INVALID_EMAIL_ADDRESS_MESSAGE);
+      return;
+    }
+    if (!isValidNigerianMobileNumber(signupPhone)) {
+      setAuthError(INVALID_NIGERIAN_PHONE_MESSAGE);
+      return;
+    }
+    if (!hasAcceptedTerms) {
+      setAuthError('Please agree to the Terms and Conditions to continue.');
+      return;
+    }
+    setSignupStep(2);
   };
 
   const signIn = async () => {
@@ -5129,15 +5185,16 @@ function AppContent() {
       setAuthError('Administrator accounts must use their invited email and password.');
       return;
     }
-    if (screen === 'create' && (role === 'buyer' || role === 'seller' || role === 'delivery') && signupPhone.replace(/\D/g, '').length < 10) {
-      setAuthError('Enter a valid phone number before continuing with social sign-up.');
+    const normalizedPhone = normalizeNigerianMobileNumber(signupPhone);
+    if (screen === 'create' && (role === 'buyer' || role === 'seller' || role === 'delivery') && !normalizedPhone) {
+      setAuthError(INVALID_NIGERIAN_PHONE_MESSAGE);
       return;
     }
     setIsSubmittingAuth(true);
     pendingOAuthRole.current = {
       role: role || 'buyer',
       isSignup: screen === 'create',
-      phoneNumber: signupPhone.trim(),
+      phoneNumber: normalizedPhone || '',
       hasAcceptedTerms: screen === 'create' && hasAcceptedTerms,
     };
     try {
@@ -6425,6 +6482,7 @@ function AppContent() {
         return;
       }
       setIsEditingProfile(false);
+      setIsGuestBrowsing(true);
       setScreen('dashboard');
       return;
     }
@@ -6501,6 +6559,11 @@ function AppContent() {
 
   const saveDeliveryProfile = async () => {
     setAuthError('');
+    const normalizedPhone = normalizeNigerianMobileNumber(signupPhone);
+    if (!normalizedPhone) {
+      setAuthError(INVALID_NIGERIAN_PHONE_MESSAGE);
+      return;
+    }
     if (!isSupabaseConfigured) {
       setAuthError('Delivery profile setup requires Supabase configuration.');
       return;
@@ -6511,7 +6574,7 @@ function AppContent() {
       const { error: profileError } = await supabase.from('profiles')
         .update({
           full_name: name.trim(),
-          phone_number: signupPhone.trim(),
+          phone_number: normalizedPhone,
           location: location.trim() || serviceArea.trim(),
           area: serviceArea.trim(),
         })
@@ -6845,6 +6908,7 @@ function AppContent() {
 
   const beginAccountCreation = () => {
     setHasAcceptedTerms(false);
+    setSignupStep(1);
     setNinNumber('');
     setNinConsent(false);
     setNinVerificationStatus('unverified');
@@ -6994,7 +7058,7 @@ function AppContent() {
   if (screen === 'welcome') {
     return (
       <Shell>
-        <View style={styles.welcomeBrand}><LogoLockup /></View>
+        <View style={styles.welcomeBrand}><LogoLockup compact /></View>
         <Image
           accessibilityLabel="Basket of fresh local vegetables"
           source={{ uri: 'https://images.unsplash.com/photo-1542838132-92c53300491e?auto=format&fit=crop&w=900&q=85' }}
@@ -8717,7 +8781,6 @@ function AppContent() {
     return (
       <Shell>
         <View style={styles.authWelcomeTopBar}>
-          <BackButton onPress={goBack} />
           <LogoLockup green compact />
         </View>
         <View style={styles.authWelcomeHero}>
@@ -8759,7 +8822,7 @@ function AppContent() {
         <FormShell title="" description="" onBack={goBack} hideHeader>
           <View style={styles.accountHeaderRow}>
             <View style={styles.backButtonWrap}><BackButton onPress={goBack} /></View>
-            <View style={styles.accountBrand}><LogoLockup green /></View>
+            <View style={styles.accountBrand}><LogoLockup green compact /></View>
           </View>
           <Text style={styles.accountEyebrow}>ADMINISTRATOR · INVITATION ONLY</Text>
           <Text style={styles.accountTitle}>Admin access is by invitation</Text>
@@ -8768,91 +8831,109 @@ function AppContent() {
         </FormShell>
       );
     }
+    const hasValidSignupPhone = isValidNigerianMobileNumber(signupPhone);
+    const signupPhoneExpectedLength = signupPhone.startsWith('234') ? 13 : signupPhone.startsWith('0') ? 11 : 10;
+    const showSignupPhoneError = signupPhone.length >= signupPhoneExpectedLength && !hasValidSignupPhone;
     return (
       <FormShell title="" description="" onBack={goBack} hideHeader>
         <View style={styles.accountHeaderRow}>
           <View style={styles.backButtonWrap}><BackButton onPress={goBack} /></View>
-          <View style={styles.accountBrand}><LogoLockup green /></View>
+          <View style={styles.accountBrand}><LogoLockup green compact /></View>
         </View>
         <Text style={styles.accountEyebrow}>{role === 'buyer' ? 'BUYER ACCOUNT · CHANGE ROLE' : role === 'seller' ? 'ACCOUNT · SELLER' : role === 'delivery' ? 'ACCOUNT · DELIVERY' : 'ACCOUNT · ADMIN'}</Text>
-        <Text style={styles.accountTitle}>Join your local market</Text>
-        <Text style={styles.accountDescription}>Just the essentials to get started. Your location comes next.</Text>
-        <Field label="First name" value={firstName} onChangeText={setFirstName} placeholder="Your first name" autoCapitalize="words" />
-        <Field label="Surname" value={surname} onChangeText={setSurname} placeholder="Your surname" autoCapitalize="words" />
-        <Field label="Email address" value={email} onChangeText={setEmail} placeholder="maya@example.com" keyboardType="email-address" />
-        <Field
-          label="Phone number"
-          value={signupPhone}
-          onChangeText={setSignupPhone}
-          placeholder="+234 801 234 5678"
-          keyboardType="phone-pad"
-        />
-        <Text style={styles.formHint}>We’ll use this number for order and account contact. Email verification is required to activate your account.</Text>
-        {role === 'seller' || role === 'delivery' ? (
-          <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
-        ) : null}
-        <PasswordField
-          label="Password"
-          value={password}
-          onChangeText={setPassword}
-          placeholder="••••••••••"
-          secureTextEntry={!showPassword}
-          autoComplete="new-password"
-          onToggleVisibility={() => setShowPassword(!showPassword)}
-        />
-        <PasswordField
-          label="Confirm password"
-          value={confirmPassword}
-          onChangeText={setConfirmPassword}
-          placeholder="Re-enter your password"
-          secureTextEntry={!showConfirmPassword}
-          autoComplete="new-password"
-          onToggleVisibility={() => setShowConfirmPassword(!showConfirmPassword)}
-        />
-        {confirmPassword && password !== confirmPassword ? <Text style={styles.authError}>Passwords do not match.</Text> : null}
-        <Text style={styles.formHint}>Use at least 8 characters. You can reveal it to check.</Text>
-        <Text style={styles.accountTerms}>
-          Your account is used to manage your orders and account details. Review the{' '}
-          <Text accessibilityRole="link" onPress={() => openTerms('create')} style={styles.termsLink}>Terms and Conditions</Text>
-          {' '}and{' '}
-          <Text accessibilityRole="link" onPress={() => openPrivacyPolicy('create')} style={styles.termsLink}>Privacy Policy</Text>
-          {' '}before continuing.
-        </Text>
-        <Pressable
-          accessibilityRole="checkbox"
-          accessibilityState={{ checked: hasAcceptedTerms }}
-          disabled={isSubmittingAuth}
-          onPress={() => setHasAcceptedTerms((accepted) => !accepted)}
-          style={styles.termsAgreementRow}
-        >
-          <View style={[styles.rememberLoginCheckbox, hasAcceptedTerms && styles.rememberLoginCheckboxSelected]}>
-            {hasAcceptedTerms ? <Ionicons color="#FFF" name="checkmark" size={14} /> : null}
-          </View>
-          <Text style={styles.termsAgreementLabel}>I have read and agree to the Terms and Conditions.</Text>
-        </Pressable>
-        <PrimaryButton
-          label={isSubmittingAuth ? 'Creating account...' : role === 'buyer' ? 'Create buyer account' : 'Create account'}
-          loading={isSubmittingAuth}
-          disabled={isSubmittingAuth || !hasAcceptedTerms || !firstName.trim() || !surname.trim() || password.length < 8 || !email.trim() || signupPhone.replace(/\D/g, '').length < 10 || !confirmPassword || password !== confirmPassword}
-          onPress={createAccount}
-        />
-        <View style={styles.authDivider}><View style={styles.authDividerLine} /><Text style={styles.authDividerText}>or sign up with</Text><View style={styles.authDividerLine} /></View>
-        <View style={styles.socialButtons}>
-          {(['google', 'facebook', 'apple'] as const).map((provider) => (
+        <Text style={styles.accountTitle}>{signupStep === 1 ? 'Join your local market' : 'Create your password'}</Text>
+        <Text style={styles.accountDescription}>{signupStep === 1 ? 'Contact details · 1 of 2' : 'Password · 2 of 2'}</Text>
+        {signupStep === 1 ? (
+          <>
+            <Field label="First name (required)" value={firstName} onChangeText={setFirstName} placeholder="Your first name" autoCapitalize="words" />
+            <Field label="Surname (required)" value={surname} onChangeText={setSurname} placeholder="Your surname" autoCapitalize="words" />
+            <Field label="Email address (required)" value={email} onChangeText={setEmail} placeholder="maya@example.com" keyboardType="email-address" />
+            <Field
+              invalid={showSignupPhoneError}
+              label="Nigerian phone (required)"
+              value={signupPhone}
+              onChangeText={(value) => setSignupPhone(value.replace(/\D/g, '').slice(0, 13))}
+              placeholder="0803 123 4567"
+              keyboardType="phone-pad"
+            />
+            <Text style={[styles.formHint, showSignupPhoneError && styles.fieldLabelError]}>
+              {showSignupPhoneError ? 'Enter a valid Nigerian number.' : 'Nigerian numbers only · e.g. 0803 123 4567.'}
+            </Text>
+            <Text style={styles.accountTerms}>
+              Read our{' '}
+              <Text accessibilityRole="link" onPress={() => openTerms('create')} style={styles.termsLink}>Terms</Text>
+              {' '}and{' '}
+              <Text accessibilityRole="link" onPress={() => openPrivacyPolicy('create')} style={styles.termsLink}>Privacy Policy</Text>.
+            </Text>
             <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={`Continue with ${provider}`}
-              disabled={isSubmittingAuth || !hasAcceptedTerms}
-              key={provider}
-              onPress={() => signInWithProvider(provider)}
-              style={[styles.socialButton, (isSubmittingAuth || !hasAcceptedTerms) && styles.disabledButton]}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: hasAcceptedTerms }}
+              disabled={isSubmittingAuth}
+              onPress={() => setHasAcceptedTerms((accepted) => !accepted)}
+              style={styles.termsAgreementRow}
             >
-              <Ionicons color="#143A73" name={({ google: 'logo-google', facebook: 'logo-facebook', apple: 'logo-apple' } as const)[provider]} size={18} />
-              <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : provider === 'google' ? 'Google' : 'Facebook'}</Text>
+              <View style={[styles.rememberLoginCheckbox, hasAcceptedTerms && styles.rememberLoginCheckboxSelected]}>
+                {hasAcceptedTerms ? <Ionicons color="#FFF" name="checkmark" size={14} /> : null}
+              </View>
+              <Text style={styles.termsAgreementLabel}>I agree to the Terms (required).</Text>
             </Pressable>
-          ))}
-        </View>
-        <Text style={styles.socialAuthHint}>Social sign-in is available when the provider is enabled in GetBuy's authentication settings.</Text>
+            <PrimaryButton
+              label="Continue"
+              disabled={isSubmittingAuth || !hasAcceptedTerms || !hasValidSignupPhone}
+              onPress={continueSignupDetails}
+            />
+            <View style={styles.authDivider}><View style={styles.authDividerLine} /><Text style={styles.authDividerText}>or sign up with</Text><View style={styles.authDividerLine} /></View>
+            <View style={styles.socialButtons}>
+              {(['google', 'facebook', 'apple'] as const).map((provider) => (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Continue with ${provider}`}
+                  disabled={isSubmittingAuth || !hasAcceptedTerms || !isValidNigerianMobileNumber(signupPhone)}
+                  key={provider}
+                  onPress={() => signInWithProvider(provider)}
+                  style={[styles.socialButton, (isSubmittingAuth || !hasAcceptedTerms || !isValidNigerianMobileNumber(signupPhone)) && styles.disabledButton]}
+                >
+                  <Ionicons color="#143A73" name={({ google: 'logo-google', facebook: 'logo-facebook', apple: 'logo-apple' } as const)[provider]} size={18} />
+                  <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : provider === 'google' ? 'Google' : 'Facebook'}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <Text style={styles.socialAuthHint}>Social sign-in is available when enabled in GetBuy’s authentication settings.</Text>
+          </>
+        ) : (
+          <>
+            <PasswordField
+              label="Password (required)"
+              value={password}
+              onChangeText={setPassword}
+              placeholder="At least 8 characters"
+              secureTextEntry={!showPassword}
+              autoComplete="new-password"
+              onToggleVisibility={() => setShowPassword(!showPassword)}
+            />
+            <PasswordField
+              label="Confirm password (required)"
+              value={confirmPassword}
+              onChangeText={setConfirmPassword}
+              placeholder="Re-enter your password"
+              secureTextEntry={!showConfirmPassword}
+              autoComplete="new-password"
+              onToggleVisibility={() => setShowConfirmPassword(!showConfirmPassword)}
+            />
+            {confirmPassword && password !== confirmPassword ? <Text style={styles.authError}>Passwords do not match.</Text> : null}
+            <Text style={styles.formHint}>At least 8 characters.</Text>
+            {role === 'seller' || role === 'delivery' ? <Text style={styles.formHint}>NIN is optional.</Text> : null}
+            <PrimaryButton
+              label={isSubmittingAuth ? 'Creating account...' : role === 'buyer' ? 'Create buyer account' : 'Create account'}
+              loading={isSubmittingAuth}
+              disabled={isSubmittingAuth || password.length < 8 || !confirmPassword || password !== confirmPassword}
+              onPress={createAccount}
+            />
+            <Pressable accessibilityRole="button" onPress={() => { setAuthError(''); setSignupStep(1); }} style={styles.registeredLink}>
+              <Text style={styles.registeredLinkText}>Edit contact details</Text>
+            </Pressable>
+          </>
+        )}
         {authError ? <Text style={styles.authError}>{authError}</Text> : null}
         <Pressable onPress={() => setScreen('signin')} style={styles.registeredLink}>
           <Text style={styles.registeredLinkText}>Already registered? Sign in</Text>
@@ -8866,18 +8947,19 @@ function AppContent() {
       <FormShell title="" description="" onBack={goBack} hideHeader>
         <View style={styles.accountHeaderRow}>
           <View style={styles.backButtonWrap}><BackButton onPress={goBack} /></View>
-          <View style={styles.accountBrand}><LogoLockup green /></View>
+          <View style={styles.accountBrand}><LogoLockup green compact /></View>
         </View>
         <Text style={styles.accountTitle}>Verify your email</Text>
         <Text style={styles.accountDescription}>
           Enter the code we sent to {email.trim()} to verify your email and finish creating your account.
         </Text>
-        <Text style={styles.fieldLabel}>Email verification code</Text>
+        <Text style={styles.fieldLabel}>4-digit email verification code (required)</Text>
         <OtpCodeInput
           accessibilityLabel="Email verification code"
           onChangeText={setSignupCode}
           value={signupCode}
         />
+        <Text style={styles.formHint}>This code expires {EMAIL_OTP_EXPIRY_MINUTES} minutes after it was sent.</Text>
         <View style={styles.recoveryResendRow}>
           <Text style={styles.recoveryResendText}>Didn’t receive a code?</Text>
           <Pressable
@@ -8900,6 +8982,29 @@ function AppContent() {
           onPress={() => void verifySignupCode()}
         />
       </FormShell>
+    );
+  }
+
+  if (screen === 'emailVerified') {
+    return (
+      <Shell>
+        <View style={styles.accountHeaderRow}>
+          <View style={styles.backButtonWrap} />
+          <View style={styles.accountBrand}><LogoLockup green compact /></View>
+        </View>
+        <View style={styles.centerContent}>
+          <View style={styles.successMark}><Ionicons color="#16804A" name="checkmark" size={42} /></View>
+          <Text style={styles.pageTitle}>Email verified successfully</Text>
+          <Text style={styles.pageDescription}>Your GetBuy account is ready. Continue to finish setting it up.</Text>
+          {authError ? <Text style={styles.authError}>{authError}</Text> : null}
+          <PrimaryButton
+            label={isSubmittingAuth ? 'Continuing…' : 'Continue'}
+            loading={isSubmittingAuth}
+            disabled={isSubmittingAuth}
+            onPress={() => void continueAfterEmailVerified()}
+          />
+        </View>
+      </Shell>
     );
   }
 
@@ -8941,12 +9046,13 @@ function AppContent() {
         <Text style={styles.accountDescription}>
           We’ve sent a verification code to {email.trim()}. Enter the code below to continue.
         </Text>
-        <Text style={styles.fieldLabel}>Enter verification code</Text>
+        <Text style={styles.fieldLabel}>4-digit verification code (required)</Text>
         <OtpCodeInput
           accessibilityLabel="Password reset verification code"
           onChangeText={setRecoveryCode}
           value={recoveryCode}
         />
+        <Text style={styles.formHint}>This code expires {EMAIL_OTP_EXPIRY_MINUTES} minutes after it was sent.</Text>
         <View style={styles.recoveryResendRow}>
           <Text style={styles.recoveryResendText}>Didn’t receive a code?</Text>
           <Pressable
@@ -9116,7 +9222,7 @@ function AppContent() {
       <FormShell title="" description="" onBack={goBack} hideHeader>
         <View style={styles.accountHeaderRow}>
           <View style={styles.backButtonWrap}><BackButton onPress={goBack} /></View>
-          <View style={styles.accountBrand}><LogoLockup green /></View>
+          <View style={styles.accountBrand}><LogoLockup green compact /></View>
         </View>
         <Text style={styles.accountEyebrow}>WELCOME BACK</Text>
         <Text style={styles.accountTitle}>{role === 'admin' ? 'Welcome back' : 'Back to fresh.'}</Text>
@@ -9125,7 +9231,7 @@ function AppContent() {
           ? <Text style={styles.formHint}>NIN verification is optional. You can verify later from your Profile.</Text>
           : null}
         <Field
-          label="Email address"
+          label="Email address (required)"
           value={email}
           onChangeText={(value) => {
             setEmail(value);
@@ -9148,7 +9254,7 @@ function AppContent() {
           <Text style={styles.rememberLoginLabel}>Remember my email on this device</Text>
         </Pressable>
         <PasswordField
-          label="Password"
+          label="Password (required)"
           value={password}
           onChangeText={(value) => {
             setPassword(value);
@@ -9222,8 +9328,8 @@ function AppContent() {
           <Text style={styles.currentLocationButtonText}>{isGettingCurrentLocation ? 'Finding your area…' : 'Use my current area'}</Text>
         </Pressable>
         <Text style={styles.locationHintText}>We’ll use your location to identify your area, not display coordinates. You can edit the address or enter it manually below.</Text>
-        <Field label="Address / location details" value={location} onChangeText={setLocation} placeholder="Enter your delivery address" />
-        <Field label="Area / neighbourhood" value={area} onChangeText={setArea} placeholder="Your neighbourhood" />
+        <Field label="Address / location details (required)" value={location} onChangeText={setLocation} placeholder="Enter your delivery address" />
+        <Field label="Area / neighbourhood (optional)" value={area} onChangeText={setArea} placeholder="Your neighbourhood" />
         <Field label="Helpful directions (optional)" value={directions} onChangeText={setDirections} placeholder="Landmarks or delivery instructions" />
         <View style={styles.infoCard}><Text style={styles.infoCardTitle}>Prefer to collect?</Text><Text style={styles.infoCardText}>Collection is agreed with the seller. Adding your location does not commit you to delivery.</Text></View>
         <PrimaryButton label={isSavingLocation ? 'Saving location...' : 'Save location & continue'} disabled={isSavingLocation || !location.trim()} onPress={saveBuyerLocation} />
@@ -9346,7 +9452,7 @@ function AppContent() {
           </Pressable>
         ) : null}
         <Field label="Display name" value={name} onChangeText={setName} placeholder="Your display name" />
-        <Field label="Phone number" value={signupPhone} onChangeText={setSignupPhone} placeholder="+234 801 234 5678" keyboardType="phone-pad" />
+        <Field label="Nigerian mobile number (required)" value={signupPhone} onChangeText={setSignupPhone} placeholder="0803 123 4567" keyboardType="phone-pad" />
         <Field label="Service area" value={serviceArea} onChangeText={setServiceArea} placeholder="Your neighbourhood or delivery zone" />
         <Pressable disabled={isGettingCurrentLocation} onPress={useCurrentLocation} style={[styles.currentLocationButton, isGettingCurrentLocation && styles.disabledButton]}>
           <Ionicons color="#143A73" name="navigate-outline" size={21} style={styles.currentLocationIcon} />
@@ -9364,7 +9470,7 @@ function AppContent() {
         </View>
         <Text style={styles.formHint}>Vehicle plate and document verification are completed from Rider verification after saving your profile.</Text>
         {authError ? <Text style={styles.authError}>{authError}</Text> : null}
-        <PrimaryButton label="Save profile & continue" disabled={!name.trim() || signupPhone.replace(/\D/g, '').length < 10 || !serviceArea.trim() || !vehicle.trim()} onPress={saveDeliveryProfile} />
+        <PrimaryButton label="Save profile & continue" disabled={!name.trim() || !isValidNigerianMobileNumber(signupPhone) || !serviceArea.trim() || !vehicle.trim()} onPress={saveDeliveryProfile} />
       </FormShell>
     );
   }
@@ -9671,29 +9777,6 @@ function AppContent() {
           <Text style={styles.marketHeroTitle}>{`Fresh picks.\nRight around you.`}</Text>
           <Text style={styles.marketHeroText}>{area || location ? `Showing available products from shops in ${area || location}.` : 'Set your area to see shops and products close to you.'}</Text>
         </View>
-        <Pressable
-          accessibilityRole="button"
-          disabled={isLoadingSupportChat}
-          onPress={() => {
-            if (!currentUserId || isGuestBrowsing) {
-              setRole('buyer');
-              setIsGuestBrowsing(false);
-              setAuthError('Sign in with a buyer account to start a live chat.');
-              setScreen('signin');
-              return;
-            }
-            void openSupportChat();
-          }}
-          style={styles.supportOption}
-        >
-          <View style={styles.supportIcon}><Ionicons color="#143A73" name="chatbubbles-outline" size={19} /></View>
-          <View style={styles.productCopy}>
-            <Text style={styles.productName}>{isLoadingSupportChat ? 'Opening live chat…' : 'Chat with customer service'}</Text>
-            <Text style={styles.productStore}>Get quick help with your order or account</Text>
-          </View>
-          <Ionicons color="#143A73" name="arrow-forward" size={19} />
-        </Pressable>
-
         <View style={styles.marketFilterHeader}>
           <View style={styles.marketFilterHeadingCopy}>
             <Text style={styles.marketCategoryHeading}>Browse all categories</Text>
@@ -9854,12 +9937,12 @@ function AppContent() {
         {marketProducts.length === 0 && !isLoadingProducts ? (
           <View style={styles.emptyState}>
             <View style={styles.emptyIconWrap}><Ionicons color="#1B4D8F" name="location-outline" size={38} /></View>
-            <Text style={styles.emptyTitle}>{!area && !location ? 'Choose your area first' : search || category !== 'All' || verifiedStoresOnly ? 'No nearby matches' : 'No shops nearby yet'}</Text>
+            <Text style={styles.emptyTitle}>{!area && !location ? 'Choose your area first' : search || category !== 'All' || verifiedStoresOnly ? 'No nearby matches' : 'Fresh finds are on the way'}</Text>
             <Text style={styles.emptyText}>{!area && !location
               ? 'Add your neighbourhood, such as Kubwa, so we can show shops in your area instead of distant locations.'
               : search || category !== 'All' || verifiedStoresOnly
                 ? 'Try another search or category, clear the category filter, or turn off the verified-stores filter.'
-                : `No available shops have listed their market area as ${area || location}. You can update your area to browse another neighbourhood.`}</Text>
+                : 'We’re welcoming more local sellers every day. Try another area or check back soon for fresh local listings.'}</Text>
             {!area && !location ? (
               <PrimaryButton label="Set my area" onPress={() => { setIsEditingProfile(true); setScreen('location'); }} />
             ) : null}
@@ -11822,29 +11905,29 @@ const styles = StyleSheet.create({
   loadingText: { color: '#536A86', fontSize: 14, marginTop: 16 },
   keyboardAvoidingView: { flex: 1 },
   screenTransition: { flex: 1 },
-  container: { backgroundColor: '#EAF3FF', flexGrow: 1, paddingHorizontal: 22, paddingTop: 8, paddingBottom: 28 },
+  container: { backgroundColor: '#EAF3FF', flexGrow: 1, paddingHorizontal: 22, paddingTop: 6, paddingBottom: 16 },
   webContainer: { alignSelf: 'center', maxWidth: 1180, width: '100%' },
   webContainerCompact: { paddingHorizontal: 16 },
   splash: { backgroundColor: '#143A73', flex: 1 },
   splashContent: { alignItems: 'center', flex: 1, justifyContent: 'center' },
   splashTagline: { color: '#C9E5FF', fontSize: 16, marginTop: 16 },
-  logoLockup: { height: 52, width: 220 },
-  logoLockupCompact: { height: 37, width: 156 },
-  brandMark: { height: 45, width: 190 },
-  welcomeBrand: { marginBottom: 38, marginTop: 12 },
-  welcomeHero: { borderRadius: 28, height: 330, width: '100%' },
-  welcomePill: { alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 24, marginTop: 26, paddingHorizontal: 16, paddingVertical: 9 },
+  logoLockup: { height: 44, width: 184 },
+  logoLockupCompact: { height: 33, width: 138 },
+  brandMark: { height: 38, width: 160 },
+  welcomeBrand: { marginBottom: 14, marginTop: 2 },
+  welcomeHero: { borderRadius: 24, height: 220, width: '100%' },
+  welcomePill: { alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 24, marginTop: 16, paddingHorizontal: 14, paddingVertical: 7 },
   welcomePillText: { color: '#143A73', fontSize: 13, fontWeight: '800', letterSpacing: 0.4 },
-  welcomeTitle: { color: '#143A73', fontSize: 40, fontWeight: '800', letterSpacing: -1.5, lineHeight: 44, marginTop: 26 },
-  welcomeDescription: { color: '#6B7F99', fontSize: 17, lineHeight: 27, marginTop: 22 },
+  welcomeTitle: { color: '#143A73', fontSize: 32, fontWeight: '800', letterSpacing: -1, lineHeight: 36, marginTop: 14 },
+  welcomeDescription: { color: '#6B7F99', fontSize: 15, lineHeight: 22, marginTop: 12 },
   welcomeSignIn: { alignItems: 'center', paddingVertical: 22 },
   welcomeSignInText: { color: '#143A73', fontSize: 17, fontWeight: '700' },
   welcomeAdminSignIn: { alignItems: 'center', paddingBottom: 8, paddingTop: 2 },
   welcomeAdminSignInText: { color: '#6B7F99', fontSize: 12, fontWeight: '600' },
   freshStartBadge: { alignSelf: 'flex-start', backgroundColor: '#D5E7FF', borderRadius: 999, color: '#1B4D8F', fontSize: 12, fontWeight: '800', letterSpacing: 1.2, marginTop: 18, overflow: 'hidden', paddingHorizontal: 14, paddingVertical: 8, textAlign: 'center' },
-  roleChoiceTitle: { color: '#1D4E89', fontSize: 40, fontWeight: '800', letterSpacing: -1.2, lineHeight: 44, marginTop: 14 },
-  roleChoiceQuestion: { color: '#1D4E89', fontSize: 16, fontWeight: '500', marginBottom: 16, marginTop: 18 },
-  roleChoiceCard: { alignItems: 'center', backgroundColor: '#F2F7FF', borderColor: '#C9DBF3', borderRadius: 18, borderWidth: 1, flexDirection: 'row', marginBottom: 12, minHeight: 82, paddingHorizontal: 16, paddingVertical: 12 },
+  roleChoiceTitle: { color: '#1D4E89', fontSize: 32, fontWeight: '800', letterSpacing: -1, lineHeight: 36, marginTop: 10 },
+  roleChoiceQuestion: { color: '#1D4E89', fontSize: 15, fontWeight: '500', marginBottom: 10, marginTop: 12 },
+  roleChoiceCard: { alignItems: 'center', backgroundColor: '#F2F7FF', borderColor: '#C9DBF3', borderRadius: 16, borderWidth: 1, flexDirection: 'row', marginBottom: 8, minHeight: 68, paddingHorizontal: 14, paddingVertical: 8 },
   roleChoiceCardSelected: { backgroundColor: '#D9EAFD', borderColor: '#1B4D8F', borderWidth: 2 },
   roleChoiceIconWrap: { alignItems: 'center', justifyContent: 'center', marginRight: 14 },
   roleChoiceIcon: { fontSize: 28 },
@@ -11858,7 +11941,7 @@ const styles = StyleSheet.create({
   roleChoicePrimaryButtonText: { color: '#FFFFFF', fontSize: 16, fontWeight: '800', textAlign: 'center' },
   roleChoiceSecondaryTextWrap: { alignItems: 'center', marginTop: 16 },
   roleChoiceSecondaryText: { color: '#1D4E89', fontSize: 15, fontWeight: '600', textAlign: 'center' },
-  roleChoiceNote: { color: '#466A8B', fontSize: 12, lineHeight: 18, marginTop: 18, textAlign: 'left' },
+  roleChoiceNote: { color: '#466A8B', fontSize: 12, lineHeight: 18, marginTop: 12, textAlign: 'left' },
   header: { marginTop: 42 },
   eyebrow: { color: '#6A756E', fontSize: 12, fontWeight: '700', letterSpacing: 1.8 },
   title: { color: '#143A73', fontSize: 48, fontWeight: '800', letterSpacing: -1.5, marginTop: 6 },
@@ -11879,7 +11962,7 @@ const styles = StyleSheet.create({
   radioDot: { backgroundColor: '#143A73', borderRadius: 5, height: 10, width: 10 },
   footer: { marginTop: 20 },
   ownershipFooter: { backgroundColor: '#FFFFFF', borderTopColor: '#D6E4F2', borderTopWidth: StyleSheet.hairlineWidth, color: '#71839A', fontSize: 10, fontWeight: '700', letterSpacing: 0.8, paddingHorizontal: 12, paddingVertical: 8, textAlign: 'center' },
-  primaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', height: 56, justifyContent: 'center', marginTop: 18, paddingHorizontal: 18, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
+  primaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', height: 52, justifyContent: 'center', marginTop: 12, paddingHorizontal: 18, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.16, shadowRadius: 6 },
   disabledButton: { backgroundColor: '#B7C7D9' },
   pressedButton: { opacity: 0.86 },
   pressablePressed: { transform: [{ scale: 0.985 }] },
@@ -11905,20 +11988,20 @@ const styles = StyleSheet.create({
   pageDescriptionLeft: { color: '#536A86', fontSize: 16, lineHeight: 24, marginTop: 10 },
   formHeader: { marginTop: 42 },
   form: { marginTop: 32 },
-  accountHeaderRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 12 },
+  accountHeaderRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 6 },
   backButtonWrap: { width: 36 },
-  accountBrand: { alignItems: 'flex-end', flex: 1, justifyContent: 'center', marginBottom: 18 },
-  accountEyebrow: { color: '#143A73', fontSize: 15, fontWeight: '700', letterSpacing: 0.3, marginTop: 6 },
-  accountTitle: { color: '#1D4E89', fontSize: 38, fontWeight: '800', letterSpacing: -1.2, lineHeight: 44, marginTop: 18 },
-  accountDescription: { color: '#466A8B', fontSize: 18, lineHeight: 28, marginTop: 10 },
-  otpInputRow: { flexDirection: 'row', gap: 6, marginBottom: 28, marginTop: 16, position: 'relative', width: '100%' },
-  otpDigitCell: { alignItems: 'center', backgroundColor: '#F6F9FE', borderColor: '#C6D8EC', borderRadius: 13, borderWidth: 1.5, flex: 1, height: 60, justifyContent: 'center', minWidth: 0 },
+  accountBrand: { alignItems: 'flex-end', flex: 1, justifyContent: 'center', marginBottom: 4 },
+  accountEyebrow: { color: '#143A73', fontSize: 12, fontWeight: '700', letterSpacing: 0.3, marginTop: 4 },
+  accountTitle: { color: '#1D4E89', fontSize: 30, fontWeight: '800', letterSpacing: -0.8, lineHeight: 36, marginTop: 10 },
+  accountDescription: { color: '#466A8B', fontSize: 15, lineHeight: 22, marginTop: 6 },
+  otpInputRow: { flexDirection: 'row', gap: 5, marginBottom: 16, marginTop: 12, position: 'relative', width: '100%' },
+  otpDigitCell: { alignItems: 'center', backgroundColor: '#F6F9FE', borderColor: '#C6D8EC', borderRadius: 11, borderWidth: 1.5, flex: 1, height: 50, justifyContent: 'center', minWidth: 0 },
   otpDigitCellFilled: { backgroundColor: '#FFF', borderColor: '#9BB8D9' },
   otpDigitCellActive: { backgroundColor: '#EDF5FF', borderColor: '#0F3D6E', borderWidth: 2, elevation: 2, shadowColor: '#0F3D6E', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.14, shadowRadius: 4 },
-  otpDigitText: { color: '#143A73', fontSize: 23, fontWeight: '800' },
+  otpDigitText: { color: '#143A73', fontSize: 21, fontWeight: '800' },
   otpCursor: { backgroundColor: '#0F3D6E', borderRadius: 2, height: 24, width: 2 },
   otpHiddenInput: { backgroundColor: 'transparent', borderWidth: 0, bottom: 0, color: 'transparent', fontSize: 24, left: 0, opacity: 0.01, padding: 0, position: 'absolute', right: 0, top: 0 },
-  recoveryResendRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 30, marginTop: 2 },
+  recoveryResendRow: { alignItems: 'center', flexDirection: 'row', justifyContent: 'center', marginBottom: 16, marginTop: 2 },
   resendAction: { alignItems: 'center', flexDirection: 'row', gap: 6 },
   recoveryResendText: { color: '#536A86', fontSize: 16 },
   recoveryResendLink: { color: '#143A73', fontSize: 16, fontWeight: '700', marginLeft: 5, textDecorationLine: 'underline' },
@@ -11933,15 +12016,15 @@ const styles = StyleSheet.create({
   codeSentText: { color: '#276533', flex: 1, fontSize: 14, fontWeight: '700', lineHeight: 20 },
   changeRolePill: { alignSelf: 'flex-start', backgroundColor: '#D5F0FF', borderRadius: 24, marginBottom: 34, marginTop: 24, paddingHorizontal: 18, paddingVertical: 11 },
   changeRoleText: { color: '#143A73', fontSize: 13, fontWeight: '800', letterSpacing: 0.2 },
-  accountTerms: { color: '#6B7F99', fontSize: 15, lineHeight: 23, marginTop: 26 },
-  registeredLink: { alignItems: 'center', paddingVertical: 20 },
-  registeredLinkText: { color: '#143A73', fontSize: 17, fontWeight: '700' },
-  field: { marginBottom: 18 },
-  fieldLabel: { color: '#1D4E89', fontSize: 16, fontWeight: '700', marginBottom: 10 },
+  accountTerms: { color: '#6B7F99', fontSize: 12, lineHeight: 17, marginTop: 10 },
+  registeredLink: { alignItems: 'center', paddingVertical: 10 },
+  registeredLinkText: { color: '#143A73', fontSize: 14, fontWeight: '700' },
+  field: { marginBottom: 10 },
+  fieldLabel: { color: '#1D4E89', fontSize: 13, fontWeight: '700', marginBottom: 6 },
   fieldLabelError: { color: '#B42318' },
-  input: { backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 14, borderWidth: 1, color: '#1B2B40', fontSize: 18, height: 56, paddingHorizontal: 16 },
+  input: { backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 12, borderWidth: 1, color: '#1B2B40', fontSize: 16, height: 48, paddingHorizontal: 14 },
   inputError: { backgroundColor: '#FFF5F5', borderColor: '#D92D20', borderWidth: 2 },
-  passwordFieldRow: { alignItems: 'center', backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 14, borderWidth: 1, flexDirection: 'row', height: 56, paddingRight: 8 },
+  passwordFieldRow: { alignItems: 'center', backgroundColor: '#F3F2EC', borderColor: '#D9D4C7', borderRadius: 12, borderWidth: 1, flexDirection: 'row', height: 48, paddingRight: 8 },
   passwordFieldRowError: { backgroundColor: '#FFF5F5', borderColor: '#D92D20', borderWidth: 2 },
   passwordFieldInput: { backgroundColor: 'transparent', borderColor: 'transparent', borderRadius: 0, borderWidth: 0, flex: 1, height: '100%', minWidth: 0, paddingHorizontal: 16, paddingVertical: 0 },
   passwordVisibilityButton: { alignItems: 'center', backgroundColor: '#E8EEF6', borderRadius: 9, height: 38, justifyContent: 'center', minWidth: 40 },
@@ -11958,23 +12041,23 @@ const styles = StyleSheet.create({
   deleteActionText: { color: '#B14C4C', fontSize: 12, fontWeight: '700' },
   formHint: { color: '#7D91A8', fontSize: 12, marginTop: 10, textAlign: 'center' },
   authError: { color: '#B14C4C', fontSize: 13, lineHeight: 18, marginTop: 12, textAlign: 'center' },
-  authWelcomeTopBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8, marginTop: 4 },
-  authWelcomeHero: { backgroundColor: '#143A73', borderRadius: 28, marginTop: 8, overflow: 'hidden', padding: 20 },
+  authWelcomeTopBar: { alignItems: 'center', flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 4, marginTop: 2 },
+  authWelcomeHero: { backgroundColor: '#143A73', borderRadius: 24, marginTop: 4, overflow: 'hidden', padding: 18 },
   authWelcomeOrb: { backgroundColor: 'rgba(255,255,255,0.07)', borderRadius: 100, height: 190, position: 'absolute', right: -54, top: -64, width: 190 },
   authWelcomeOrbSmall: { backgroundColor: 'rgba(255,255,255,0.06)', borderRadius: 70, bottom: -52, height: 140, position: 'absolute', right: 34, width: 140 },
   authWelcomeEyebrow: { color: '#BFD9F6', fontSize: 11, fontWeight: '800', letterSpacing: 1.5 },
-  authWelcomeIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 25, height: 52, justifyContent: 'center', marginTop: 16, width: 52 },
+  authWelcomeIcon: { alignItems: 'center', backgroundColor: '#D9EAFD', borderRadius: 23, height: 48, justifyContent: 'center', marginTop: 12, width: 48 },
   authWelcomeIconText: { color: '#143A73', fontSize: 28, fontWeight: '800' },
-  authWelcomeTitle: { color: '#FFF', fontSize: 30, fontWeight: '800', letterSpacing: -0.8, marginTop: 14 },
-  authWelcomeRole: { alignSelf: 'flex-start', backgroundColor: '#28518A', borderRadius: 999, color: '#D9EAFD', fontSize: 11, fontWeight: '700', marginTop: 8, overflow: 'hidden', paddingHorizontal: 12, paddingVertical: 5, textTransform: 'uppercase' },
-  authWelcomeDescription: { color: '#E1EDFC', fontSize: 14, lineHeight: 20, marginTop: 12 },
-  authWelcomePerk: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 24, paddingHorizontal: 12, paddingVertical: 11 },
+  authWelcomeTitle: { color: '#FFF', fontSize: 27, fontWeight: '800', letterSpacing: -0.6, marginTop: 10 },
+  authWelcomeRole: { alignSelf: 'flex-start', backgroundColor: '#28518A', borderRadius: 999, color: '#D9EAFD', fontSize: 10, fontWeight: '700', marginTop: 6, overflow: 'hidden', paddingHorizontal: 10, paddingVertical: 4, textTransform: 'uppercase' },
+  authWelcomeDescription: { color: '#E1EDFC', fontSize: 13, lineHeight: 18, marginTop: 8 },
+  authWelcomePerk: { alignItems: 'center', alignSelf: 'flex-start', backgroundColor: 'rgba(255,255,255,0.1)', borderColor: 'rgba(255,255,255,0.15)', borderRadius: 14, borderWidth: 1, flexDirection: 'row', marginTop: 16, paddingHorizontal: 12, paddingVertical: 9 },
   authWelcomePerkCheck: { color: '#BFE6D0', fontSize: 15, fontWeight: '800', marginRight: 8 },
   authWelcomePerkText: { color: '#F3F8FF', flexShrink: 1, fontSize: 12, fontWeight: '600' },
-  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 14, minHeight: 56, paddingHorizontal: 16, shadowColor: '#071D36', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
+  authWelcomePrimaryButton: { alignItems: 'center', backgroundColor: '#0F3D6E', borderRadius: 14, elevation: 2, flexDirection: 'row', justifyContent: 'center', marginTop: 10, minHeight: 50, paddingHorizontal: 16, shadowColor: '#071D36', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 6 },
   authWelcomePrimaryText: { color: '#FFF', flexShrink: 1, fontSize: 16, fontWeight: '800', textAlign: 'center' },
   authWelcomeArrow: { marginLeft: 10 },
-  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 14, borderWidth: 1, justifyContent: 'center', marginTop: 8, minHeight: 52, paddingHorizontal: 16 },
+  authWelcomeSecondaryButton: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C4D8F0', borderRadius: 14, borderWidth: 1, justifyContent: 'center', marginTop: 8, minHeight: 46, paddingHorizontal: 16 },
   authWelcomeSecondaryText: { color: '#143A73', fontSize: 15, fontWeight: '700' },
   authWelcomeAdminNote: { color: '#536A86', fontSize: 13, lineHeight: 20, marginTop: 18, textAlign: 'center' },
   rememberLoginRow: { alignItems: 'center', alignSelf: 'flex-start', flexDirection: 'row', marginBottom: 14, marginTop: -4, minHeight: 36, paddingRight: 8 },
