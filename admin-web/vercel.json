@@ -1,0 +1,5 @@
+{
+  "installCommand": "npm ci --prefix .. --include=dev",
+  "buildCommand": "npm --prefix .. run admin:build -- --base=/ --outDir dist",
+  "outputDirectory": "dist"
+}
