@@ -117,7 +117,7 @@ export function formatErrorForUser(
   }
 
   const safeFallback = fallback.trim() || 'Something went wrong. Please try again.';
-  return `${safeFallback} (Error ID: ${errorId})`;
+  return safeFallback;
 }
 
 export function createServerReportedError(errorId: string, message: string) {

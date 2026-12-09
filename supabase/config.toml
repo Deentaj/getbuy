@@ -17,6 +17,9 @@ verify_jwt = false
 [functions.account-login]
 verify_jwt = false
 
+[functions.request-password-reset]
+verify_jwt = false
+
 [functions.payment-simulator]
 verify_jwt = false
 

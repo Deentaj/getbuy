@@ -5717,6 +5717,10 @@ function AppContent() {
       setRecoveryError('Enter your email address first.');
       return;
     }
+    if (!isValidEmailAddress(email)) {
+      setRecoveryError(INVALID_EMAIL_ADDRESS_MESSAGE);
+      return;
+    }
     if (!isSupabaseConfigured) {
       setRecoveryError('Password reset requires Supabase configuration.');
       return;
@@ -5725,8 +5729,13 @@ function AppContent() {
     setRecoveryNotice('');
     setIsSendingRecoveryCode(true);
     try {
-      const { error } = await supabase.auth.resetPasswordForEmail(email.trim());
-      if (error) throw error;
+      const { error } = await supabase.functions.invoke('request-password-reset', {
+        body: { email: email.trim() },
+      });
+      if (error) {
+        setRecoveryError(await getFunctionErrorMessage(error, 'Unable to send a password reset email.'));
+        return;
+      }
       setRecoveryCode('');
       setRecoveryNotice(`We’ve sent a verification code to ${email.trim()}.`);
       setScreen('verifyRecovery');
