@@ -2404,9 +2404,19 @@ function AppContent() {
       setOrders((current) => current.map((order) => order.dbId === orderId
         ? { ...order, paymentStatus: 'paid' }
         : order));
-      setToast(data.cancelled === true
-        ? 'Payment completed after this order was cancelled. A manual refund is pending review; please do not pay again.'
-        : 'Payment confirmed. Your order is being processed.');
+      if (data.cancelled === true) {
+        setToast('Payment completed after this order was cancelled. A manual refund is pending review; please do not pay again.');
+      } else {
+        setOrderSuccessOrderId(orderId);
+        setOrderSuccessPaid(true);
+        setOrderSuccessMessage('Your payment is confirmed. The seller has been notified and your order has been placed successfully.');
+        setScreen('orderSuccess');
+        void supabase.functions.invoke('notify-order-event', {
+          body: { event_type: 'new_order', order_id: orderId },
+        }).catch((notificationError: unknown) => {
+          console.error('Payment was confirmed, but seller push notification dispatch failed.', notificationError);
+        });
+      }
     }).catch(async (error: unknown) => {
       if (active) {
         setAuthError(await getFunctionErrorMessage(error, 'Payment returned, but GetBuy could not verify it yet. Check the order again before paying again.'));
@@ -5881,6 +5891,27 @@ function AppContent() {
         } catch (notificationError: unknown) {
           progressPushFailed = true;
           console.error('Order status was updated, but progress push notification dispatch failed.', notificationError);
+        }
+      }
+      if (status === 'ready') {
+        try {
+          const { data: split } = await supabase.from('monnify_order_splits')
+            .select('id')
+            .eq('order_id', order.dbId)
+            .maybeSingle();
+          if (split?.id) {
+            const { data: payout, error: payoutError } = await supabase.functions.invoke('monnify-seller-payout', {
+              body: { split_id: split.id },
+            });
+            if (payoutError) throw payoutError;
+            if (payout?.status === 'paid') {
+              setDashboardNotice('Order marked ready. Your vendor payout was sent successfully.');
+            } else if (payout?.status === 'processing') {
+              setDashboardNotice('Order marked ready. Your vendor payout is processing.');
+            }
+          }
+        } catch (payoutError: unknown) {
+          console.error('Vendor payout could not start after packing.', payoutError);
         }
       }
       if (status === 'ready' && overallStatus === 'ready') {

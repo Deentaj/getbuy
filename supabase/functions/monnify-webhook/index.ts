@@ -81,15 +81,19 @@ Deno.serve(async (request) => {
       }
       const order = await getMonnifyOrder(admin, orderId);
       if (!order) return new Response('Order not found.', { status: 404 });
-      await verifyMonnifyPayment(env, admin, order);
+      const paid = await verifyMonnifyPayment(env, admin, order);
       const returnTarget = parseMonnifyReturnTarget(
         requestUrl.searchParams.get('return_url') || 'getbuy://monnify-return',
       );
       if (!returnTarget) return new Response('Unsupported app return URL.', { status: 400 });
       if (returnTarget.kind === 'browser') {
         const orderIdJson = JSON.stringify(order.id).replace(/</g, '\\u003c');
+        const title = paid ? 'Order placed successfully' : 'Payment update received';
+        const message = paid
+          ? 'Your payment is confirmed and your order has been placed.'
+          : 'Your payment is still processing. GetBuy will confirm it shortly.';
         return new Response(
-          `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Payment update</title><body style="font-family:system-ui,sans-serif;padding:2rem;color:#143A73"><h1>Payment update received</h1><p>Returning to GetBuy…</p><button onclick="window.close()">Return to GetBuy</button><script>try{window.opener?.postMessage({type:'monnify-payment-return',orderId:${orderIdJson}},'*');setTimeout(()=>window.close(),300)}catch{}</script></body></html>`,
+          `<!doctype html><html lang="en"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><body style="font-family:system-ui,sans-serif;padding:2rem;color:#143A73;text-align:center"><div style="width:72px;height:72px;border-radius:50%;background:#27D6A4;color:white;font-size:44px;line-height:72px;margin:2rem auto">✓</div><h1>${title}</h1><p>${message}</p><p>Returning to GetBuy…</p><button onclick="window.close()">Return to GetBuy</button><script>try{window.opener?.postMessage({type:'monnify-payment-return',orderId:${orderIdJson},paid:${paid}},'*');setTimeout(()=>window.close(),300)}catch{}</script></body></html>`,
           { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } },
         );
       }

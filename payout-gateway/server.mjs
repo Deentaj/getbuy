@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 const MAX_BODY_BYTES = 16 * 1024;
 const NONCE_TTL_MS = 2 * 60 * 1000;
 const MONNIFY_TIMEOUT_MS = 15 * 1000;
-const RIDER_REFERENCE = /^GBRIDER-[0-9a-f]{32}$/;
+const PAYOUT_REFERENCE = /^GB(?:RIDER|SELLER)-[0-9a-f]{32}$/;
 
 function isRecord(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -90,14 +90,14 @@ function validatePayload(action, payload) {
       && /^[A-Za-z0-9]{2,20}$/.test(payload.bankCode);
   }
   if (action === 'transfer_summary') {
-    return typeof payload.reference === 'string' && RIDER_REFERENCE.test(payload.reference);
+    return typeof payload.reference === 'string' && PAYOUT_REFERENCE.test(payload.reference);
   }
   if (action === 'initiate_transfer') {
     return typeof payload.amount === 'number'
       && Number.isFinite(payload.amount)
       && payload.amount > 0
       && typeof payload.reference === 'string'
-      && RIDER_REFERENCE.test(payload.reference)
+      && PAYOUT_REFERENCE.test(payload.reference)
       && typeof payload.narration === 'string'
       && payload.narration.length > 0
       && payload.narration.length <= 100
