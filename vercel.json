@@ -12,7 +12,7 @@
       "destination": "/admin-panel/index.html"
     },
     {
-      "source": "/:path((?!admin-panel|api/).*)",
+      "source": "/:path((?!admin-panel|api/|privacy-policy\\.html$|data-deletion\\.html$).*)",
       "destination": "/index.html"
     }
   ]

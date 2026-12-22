@@ -3,7 +3,7 @@
     "name": "GetBuy",
     "slug": "getbuy",
     "scheme": "getbuy",
-    "version": "1.0.8",
+    "version": "1.0.9",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "extra": {
@@ -17,7 +17,7 @@
       "resizeMode": "contain",
       "backgroundColor": "#143A73"
     },
-    "userInterfaceStyle": "light",
+    "userInterfaceStyle": "automatic",
     "ios": {
       "supportsTablet": true,
       "infoPlist": {
@@ -42,7 +42,7 @@
     ],
     "android": {
       "package": "com.getbuy.app",
-      "versionCode": 9,
+      "versionCode": 10,
       "splash": {
         "image": "./assets/splash-icon.png",
         "resizeMode": "contain",

@@ -14,15 +14,23 @@ GetBuy checkout supports Monnify sandbox and production. It defaults to sandbox;
    ```
 
    For live checkout, change `MONNIFY_ENVIRONMENT` to `production` and use the live API key, secret key, and contract code. Use the Supabase Dashboard's Edge Function secrets settings or `supabase secrets set` in a private terminal. Do not send the values in chat.
-3. Deploy the updated `monnify-payment`, `payment-simulator` (when enabled), `monnify-webhook`, and `monnify-rider-payout` Edge Functions. `monnify-rider-payout` requires a valid signed-in GetBuy session.
+3. Configure the fixed-IP rider payout gateway before enabling automatic rider transfers:
+   - The current gateway uses the DNS-only `A` record `payout.getbuy.com.ng → 159.65.214.251`. Install a valid TLS certificate and reverse proxy to the gateway on `127.0.0.1:8080`. The gateway service listens only on localhost; expose it through HTTPS, not directly on port 8080.
+   - Set `MONNIFY_PAYOUT_GATEWAY_URL` to that HTTPS origin and `MONNIFY_PAYOUT_GATEWAY_SECRET` to a randomly generated secret of at least 32 bytes in Supabase Edge Function secrets. Set the same shared secret as `PAYOUT_GATEWAY_SHARED_SECRET` in the gateway's root-owned environment file. Never put the secret in source control or send it in chat.
+   - The gateway accepts only signed requests for rider bank lookup, account validation, transfer initiation, and status checks. Requests are timestamped, nonce-protected, and constrained to rider payout references. Monnify credentials are passed only in signed HTTPS requests and are not written to gateway logs or disk.
+   - Configure the Droplet's default route through its Reserved IP anchor gateway and verify its outbound IP. The current verified outbound address is `159.65.214.251`; add it to the matching Monnify environment's disbursement IP allowlist.
+   - Monnify must enable disbursements and the source wallet must be authorized and funded before a real transfer can succeed.
+4. Deploy the gateway service and the updated `monnify-rider-payout` Edge Function. Also deploy the updated `monnify-payment`, `payment-simulator` (when enabled), and `monnify-webhook` Edge Functions when those functions have changed. `monnify-rider-payout` requires a valid signed-in GetBuy session.
    The checkout callback adapts to Expo Go's current development URL and to the `getbuy` scheme in installed builds. Redeploy both functions whenever these callback handlers change.
-4. In the matching Monnify environment, configure this webhook URL:
+5. In the matching Monnify environment, configure this webhook URL:
 
    ```text
    https://<project-ref>.supabase.co/functions/v1/monnify-webhook
    ```
 
 Checkout and payment verification use the configured Monnify environment. Before enabling seller checkout, a super administrator must link each selling store to an existing Monnify subaccount code in **Admin panel → Stores → Monnify vendor subaccounts**. The subaccount must belong to the same Monnify environment as the configured API key and contract code. Orders with a seller that has no linked subaccount cannot start checkout. At payment initialization, GetBuy splits each store's product amount to its linked subaccount, less any seller-funded promo discount; delivery and service fees are excluded from seller splits.
+
+Keep the updated `monnify-webhook` and `notify-order-event` Edge Functions deployed together. After the webhook independently verifies a Monnify payment, it dispatches the pending seller new-order alerts server-side, even if the buyer has left the app. Each seller must have signed in on their device, granted notification permission, and registered a push token for phone alerts to arrive. Realtime in-app updates and phone push delivery are separate.
 
 Delivery fees use the existing fixed area policy: ₦1,000 per pickup for delivery addresses containing “Kubwa” and ₦2,000 per pickup otherwise. The total is calculated and shown before payment. No Google Maps API or Google Cloud billing is required.
 

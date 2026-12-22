@@ -17,6 +17,22 @@ function respond(body: Record<string, unknown>, status = 200) {
   });
 }
 
+async function dispatchSellerOrderPush(env: ReturnType<typeof getEnvironment>, orderId: string) {
+  const response = await fetch(`${env.supabaseUrl}/functions/v1/notify-order-event`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.serviceRoleKey}`,
+      apikey: env.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ event_type: 'new_order', order_id: orderId }),
+  });
+  if (!response.ok) throw new Error('The seller notification function rejected the verified order event.');
+  const result = await response.json() as { sent?: unknown };
+  if (typeof result.sent !== 'number') throw new Error('The seller notification function returned an invalid result.');
+  return result.sent;
+}
+
 Deno.serve(async (request) => {
   try {
     const env = getEnvironment();
@@ -167,6 +183,14 @@ Deno.serve(async (request) => {
 
     // The provider event only prompts a server-side status query; its payload is never trusted as proof of payment.
     const paid = await verifyMonnifyPayment(env, admin, order);
+    if (paid && order.status === 'pending') {
+      try {
+        const sent = await dispatchSellerOrderPush(env, order.id);
+        if (sent === 0) console.warn('Verified order has no active seller push endpoint yet.');
+      } catch (notificationError) {
+        console.error('Payment was verified, but seller push notification dispatch failed.', notificationError);
+      }
+    }
     return respond({ received: true, paid });
   } catch (error) {
     const errorId = createServerErrorId();

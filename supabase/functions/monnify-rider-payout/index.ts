@@ -1,10 +1,9 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import {
   createAdminClient,
-  getAccessToken,
   getEnvironment,
-  getMonnifyBaseUrl,
 } from '../_shared/monnify.ts';
+import { callMonnifyRiderGateway } from '../_shared/rider-payout-gateway.ts';
 import { createServerErrorId, logServerError } from '../_shared/server-errors.ts';
 
 const corsHeaders = {
@@ -28,10 +27,8 @@ function requiredSetting(key: string) {
   return value;
 }
 
-async function getBanks(baseUrl: string, accessToken: string) {
-  const response = await fetch(`${baseUrl}/api/v1/banks`, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
+async function getBanks(env: ReturnType<typeof getEnvironment>) {
+  const response = await callMonnifyRiderGateway(env, 'banks');
   const payload = await response.json();
   if (!response.ok || payload?.requestSuccessful !== true || !Array.isArray(payload.responseBody)) {
     throw new Error('Monnify could not load its supported bank list.');
@@ -66,16 +63,12 @@ async function saveTransferStatus(
 }
 
 async function refreshTransferStatus(
-  baseUrl: string,
-  accessToken: string,
+  env: ReturnType<typeof getEnvironment>,
   admin: ReturnType<typeof createAdminClient>,
   payout: Record<string, unknown>,
 ) {
   const reference = payout.transfer_reference as string;
-  const response = await fetch(
-    `${baseUrl}/api/v2/disbursements/single/summary?reference=${encodeURIComponent(reference)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  );
+  const response = await callMonnifyRiderGateway(env, 'transfer_summary', { reference });
   const payload = await response.json();
   if (!response.ok || payload?.requestSuccessful !== true || !payload.responseBody) {
     return { status: 'processing', reference };
@@ -114,13 +107,47 @@ Deno.serve(async (request) => {
     if (userError || !userData.user) return respond({ error: 'Your session is invalid. Sign in again.' }, 401);
 
     const admin = createAdminClient(env);
-    const payload = await request.json() as { action?: string; order_id?: string };
-    const baseUrl = getMonnifyBaseUrl();
-    const accessToken = await getAccessToken(env);
+    const payload = await request.json() as {
+      action?: string;
+      order_id?: string;
+      account_number?: string;
+      bank_code?: string;
+      account_name?: string;
+    };
 
     if (payload.action === 'banks') {
-      const banks = await getBanks(baseUrl, accessToken);
+      const banks = await getBanks(env);
       return respond({ banks });
+    }
+
+    if (payload.action === 'validate_account') {
+      const accountNumber = typeof payload.account_number === 'string' ? payload.account_number : '';
+      const bankCode = typeof payload.bank_code === 'string' ? payload.bank_code : '';
+      const accountName = typeof payload.account_name === 'string' ? payload.account_name : '';
+      if (!/^\d{10}$/.test(accountNumber) || !/^[A-Za-z0-9]{2,20}$/.test(bankCode)
+        || accountName.trim().length === 0 || accountName.length > 120) {
+        return respond({ error: 'Enter a valid bank, 10-digit account number, and account holder name.' }, 400);
+      }
+
+      const validationResponse = await callMonnifyRiderGateway(env, 'validate_account', {
+        accountNumber,
+        bankCode,
+      });
+      const validationPayload = await validationResponse.json();
+      const validatedAccountName = validationPayload?.responseBody?.accountName;
+      if (!validationResponse.ok || validationPayload?.requestSuccessful !== true
+        || typeof validatedAccountName !== 'string') {
+        return respond({ error: 'Monnify could not verify this bank account. Check the bank and 10-digit account number, then try again.' }, 422);
+      }
+
+      const normalizeAccountName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+      if (normalizeAccountName(validatedAccountName) !== normalizeAccountName(accountName)) {
+        return respond({
+          error: `Monnify found "${validatedAccountName}". Enter the exact account holder name before saving.`,
+        }, 422);
+      }
+
+      return respond({ account_name: validatedAccountName });
     }
 
     if (payload.action !== 'process_order' || !payload.order_id) {
@@ -156,17 +183,15 @@ Deno.serve(async (request) => {
       const payout = claimedData as Record<string, unknown>;
       const reference = payout.transfer_reference as string;
       if (payout.transfer_status === 'processing' && payout.should_initiate !== true) {
-        transfers.push(await refreshTransferStatus(baseUrl, accessToken, admin, payout));
+        transfers.push(await refreshTransferStatus(env, admin, payout));
         continue;
       }
 
       const accountNumber = payout.account_number as string;
       const bankCode = payout.bank_code as string;
-      const validationUrl = new URL(`${baseUrl}/api/v1/disbursements/account/validate`);
-      validationUrl.searchParams.set('accountNumber', accountNumber);
-      validationUrl.searchParams.set('bankCode', bankCode);
-      const validationResponse = await fetch(validationUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` },
+      const validationResponse = await callMonnifyRiderGateway(env, 'validate_account', {
+        accountNumber,
+        bankCode,
       });
       const validationPayload = await validationResponse.json();
       const validatedAccountName = validationPayload?.responseBody?.accountName;
@@ -184,22 +209,22 @@ Deno.serve(async (request) => {
         continue;
       }
 
-      const transferResponse = await fetch(`${baseUrl}/api/v2/disbursements/single`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          amount: Number(payout.amount),
-          reference,
-          narration: `GetBuy rider payout ${String(order.id).slice(0, 8)}`,
-          destinationBankCode: bankCode,
-          destinationAccountNumber: accountNumber,
-          destinationAccountName: validatedAccountName,
-          currency: 'NGN',
-          sourceAccountNumber,
-        }),
+      const transferResponse = await callMonnifyRiderGateway(env, 'initiate_transfer', {
+        amount: Number(payout.amount),
+        reference,
+        narration: `GetBuy rider payout ${String(order.id).slice(0, 8)}`,
+        destinationBankCode: bankCode,
+        destinationAccountNumber: accountNumber,
+        destinationAccountName: validatedAccountName,
+        currency: 'NGN',
+        sourceAccountNumber,
       });
       const transferPayload = await transferResponse.json();
       if (!transferResponse.ok || transferPayload?.requestSuccessful !== true || !transferPayload.responseBody) {
+        if (transferResponse.status >= 500) {
+          transfers.push({ status: 'processing', reference });
+          continue;
+        }
         await saveTransferStatus(admin, payout.payout_id as string, reference, 'failed', 'Monnify did not accept the rider transfer request.');
         transfers.push({ status: 'failed', reference });
         continue;

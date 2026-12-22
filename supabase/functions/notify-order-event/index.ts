@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 import { createServerErrorId, logServerError } from '../_shared/server-errors.ts';
+import { isInternalNewOrderDispatch } from '../_shared/notification-dispatch-auth.mjs';
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -185,15 +186,20 @@ Deno.serve(async (request) => {
   }
 
   try {
-    const userClient = createClient(supabaseUrl, anonKey, {
-      global: { headers: { Authorization: authorization } },
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const token = authorization.slice('Bearer '.length);
-    const { data: userData, error: userError } = await userClient.auth.getUser(token);
-    if (userError || !userData.user) return respond({ error: 'Your session is invalid. Sign in again.' }, 401);
-
     const payload = await request.json() as { event_type?: OrderEvent; order_id?: string };
+    const internalNewOrderDispatch = isInternalNewOrderDispatch(authorization, serviceRoleKey, payload.event_type);
+    let callerUserId = '';
+    if (!internalNewOrderDispatch) {
+      const userClient = createClient(supabaseUrl, anonKey, {
+        global: { headers: { Authorization: authorization } },
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const token = authorization.slice('Bearer '.length);
+      const { data: userData, error: userError } = await userClient.auth.getUser(token);
+      if (userError || !userData.user) return respond({ error: 'Your session is invalid. Sign in again.' }, 401);
+      callerUserId = userData.user.id;
+    }
+
     if (
       (payload.event_type !== 'new_order'
         && payload.event_type !== 'order_ready'
@@ -216,14 +222,18 @@ Deno.serve(async (request) => {
       if (!order) return respond({ error: 'Order not found.' }, 404);
 
       if (payload.event_type === 'new_order') {
-        if (order.buyer_id !== userData.user.id || order.status !== 'pending'
+        if (internalNewOrderDispatch) {
+          if (order.status !== 'pending' || order.payment_method !== 'monnify' || order.payment_status !== 'paid') {
+            return respond({ error: 'This order is not eligible for an internal seller notification.' }, 409);
+          }
+        } else if (order.buyer_id !== callerUserId || order.status !== 'pending'
           || (order.payment_method === 'monnify' && order.payment_status !== 'paid')) {
           return respond({ error: 'You cannot send a new-order notification for this order.' }, 403);
         }
       } else if (payload.event_type === 'order_ready') {
         const { data: profile, error: profileError } = await admin.from('profiles')
           .select('role')
-          .eq('id', userData.user.id)
+          .eq('id', callerUserId)
           .maybeSingle();
         if (profileError) throw profileError;
         if (profile?.role !== 'seller' || order.status !== 'ready') {
@@ -244,26 +254,26 @@ Deno.serve(async (request) => {
           ? await admin.from('stores').select('owner_id').in('id', storeIds)
           : { data: [], error: null };
         if (storesError) throw storesError;
-        if (!(stores || []).some((store) => store.owner_id === userData.user.id)) {
+        if (!(stores || []).some((store) => store.owner_id === callerUserId)) {
           return respond({ error: 'Only a seller for this order can send its ready notification.' }, 403);
         }
       } else {
         const { data: profile, error: profileError } = await admin.from('profiles')
           .select('role')
-          .eq('id', userData.user.id)
+          .eq('id', callerUserId)
           .maybeSingle();
         if (profileError) throw profileError;
 
-        const isBuyer = order.buyer_id === userData.user.id;
+        const isBuyer = order.buyer_id === callerUserId;
         const { data: riderFulfillments, error: riderFulfillmentsError } = await admin
           .from('order_delivery_fulfillments')
           .select('id')
           .eq('order_id', order.id)
-          .eq('rider_id', userData.user.id)
+          .eq('rider_id', callerUserId)
           .limit(1);
         if (riderFulfillmentsError) throw riderFulfillmentsError;
         const isRider = profile?.role === 'delivery'
-          && (order.assigned_delivery_id === userData.user.id || (riderFulfillments || []).length > 0);
+          && (order.assigned_delivery_id === callerUserId || (riderFulfillments || []).length > 0);
 
         let isSeller = false;
         if (profile?.role === 'seller') {
@@ -281,7 +291,7 @@ Deno.serve(async (request) => {
             ? await admin.from('stores').select('owner_id').in('id', storeIds)
             : { data: [], error: null };
           if (storesError) throw storesError;
-          isSeller = (stores || []).some((store) => store.owner_id === userData.user.id);
+          isSeller = (stores || []).some((store) => store.owner_id === callerUserId);
         }
 
         if (!isBuyer && !isRider && !isSeller) {
@@ -294,7 +304,7 @@ Deno.serve(async (request) => {
       .select('id, user_id, order_id, event_type, title, body, payload, push_sent_at')
       .is('push_sent_at', null);
     if (payload.event_type === 'dispatch_pending') {
-      pendingQuery = pendingQuery.eq('user_id', userData.user.id);
+      pendingQuery = pendingQuery.eq('user_id', callerUserId);
     } else {
       pendingQuery = pendingQuery
         .eq('order_id', payload.order_id!)

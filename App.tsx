@@ -4,7 +4,7 @@ import * as Location from 'expo-location';
 import * as LocalAuthentication from 'expo-local-authentication';
 import * as ExpoLinking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons as ExpoIonicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import Constants from 'expo-constants';
@@ -22,9 +22,8 @@ import {
   normalizeNigerianMobileNumber,
 } from './supabase/functions/_shared/auth-validation';
 import { decodeAndValidateImage } from './supabase/functions/_shared/image-validation';
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { createContext, useContext, type ComponentProps, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  AppState,
   ActivityIndicator,
   Animated,
   Image,
@@ -38,6 +37,7 @@ import {
   StyleSheet,
   Text,
   TextInput,
+  useColorScheme,
   useWindowDimensions,
   View,
 } from 'react-native';
@@ -47,6 +47,7 @@ WebBrowser.maybeCompleteAuthSession();
 const SUPPORT_EMAIL = 'support@getbuy.com.ng';
 const SUPPORT_PHONE = '09031100058';
 const SUPPORT_ADDRESS = 'Cheif palace Abuja';
+const THEME_PREFERENCE_STORAGE_KEY = 'getbuy-theme-preference';
 const PAYMENT_SIMULATOR_AVAILABLE = __DEV__;
 const EMAIL_OTP_MAX_LENGTH = 6;
 const EMAIL_OTP_EXPIRY_MINUTES = 10;
@@ -57,6 +58,102 @@ const WEB_PUSH_PUBLIC_KEY = typeof Constants.expoConfig?.extra?.webPushVapidPubl
 const SUPABASE_FUNCTION_ORIGIN = process.env.EXPO_PUBLIC_SUPABASE_URL
   ? new URL(process.env.EXPO_PUBLIC_SUPABASE_URL).origin
   : '';
+type ThemePreference = 'system' | 'light' | 'dark';
+type AppThemeContextValue = {
+  styles: ReturnType<typeof createAppStyles>;
+  isDark: boolean;
+  preference: ThemePreference;
+  setPreference: (preference: ThemePreference) => Promise<void>;
+};
+const AppThemeContext = createContext<AppThemeContextValue | null>(null);
+let styles: ReturnType<typeof createAppStyles>;
+
+const darkTextColors: Record<string, string> = {
+  '#143A73': '#E2ECFA',
+  '#0F3D6E': '#DBEAFE',
+  '#1D4E89': '#C9DFFF',
+  '#1B2B40': '#E5EAF0',
+  '#173F71': '#DBEAFE',
+  '#466A8B': '#B6C5D8',
+  '#536A86': '#AAB8C8',
+  '#6B7F99': '#9CACBF',
+  '#7D91A8': '#91A3B8',
+  '#71839A': '#91A3B8',
+  '#667C96': '#AAB8C8',
+  '#8193A8': '#AAB8C8',
+  '#276533': '#91D3A0',
+  '#368544': '#91D3A0',
+  '#0F6B46': '#73D4AA',
+  '#9F3030': '#F2A0A0',
+  '#A63131': '#F2A0A0',
+  '#B14C4C': '#F2A0A0',
+  '#B42318': '#FF9C91',
+};
+
+function mapDarkThemeColor(color: string, property: string) {
+  const normalized = color.toUpperCase();
+  if (property === 'color') {
+    if (darkTextColors[normalized]) return darkTextColors[normalized];
+    if (normalized === '#FFF' || normalized === '#FFFFFF') return color;
+  }
+  const hex = normalized.length === 4
+    ? `#${normalized.slice(1).split('').map((digit) => digit + digit).join('')}`
+    : normalized;
+  if (!/^#[A-F0-9]{6}$/.test(hex)) return color;
+  const red = parseInt(hex.slice(1, 3), 16) / 255;
+  const green = parseInt(hex.slice(3, 5), 16) / 255;
+  const blue = parseInt(hex.slice(5, 7), 16) / 255;
+  const luminance = (0.2126 * red) + (0.7152 * green) + (0.0722 * blue);
+  if (property === 'backgroundColor') {
+    if (luminance > 0.86) return '#172235';
+    if (luminance > 0.63) return '#24364D';
+  }
+  if (property.startsWith('border') && luminance > 0.62) return '#3A4B61';
+  if (property === 'color' && luminance < 0.28) {
+    const maximum = Math.max(red, green, blue);
+    const saturation = maximum === 0 ? 0 : (maximum - Math.min(red, green, blue)) / maximum;
+    if (saturation < 0.25) return '#D5DFEC';
+    if (red > green * 1.4 && red > blue * 1.4) return '#FF9C91';
+    if (green > red * 1.2 && green > blue * 1.2) return '#91D3A0';
+    if (blue > red * 1.2 && blue > green * 1.2) return '#A9CFFF';
+    if (red > blue * 1.4 && green > blue * 1.3) return '#FFD16A';
+    return '#D5DFEC';
+  }
+  return color;
+}
+
+function createAppStyles(isDark: boolean) {
+  if (!isDark) return lightStyleDefinitions;
+  const darkDefinitions = Object.fromEntries(
+    Object.entries(lightStyleDefinitions).map(([styleName, style]) => [
+      styleName,
+      Object.fromEntries(Object.entries(style).map(([property, value]) => [
+        property,
+        typeof value === 'string' && /^(color|backgroundColor|border.*Color|shadowColor)$/.test(property)
+          ? mapDarkThemeColor(value, property)
+          : value,
+      ])),
+    ]),
+  ) as typeof lightStyleDefinitions;
+  return StyleSheet.create(darkDefinitions);
+}
+
+function useAppTheme() {
+  const theme = useContext(AppThemeContext);
+  if (!theme) throw new Error('GetBuy theme context is unavailable.');
+  return theme;
+}
+
+function Ionicons(props: ComponentProps<typeof ExpoIonicons>) {
+  const { isDark } = useAppTheme();
+  return (
+    <ExpoIonicons
+      {...props}
+      color={isDark && typeof props.color === 'string' ? mapDarkThemeColor(props.color, 'color') : props.color}
+    />
+  );
+}
+
 function getMonnifyReturnUrl() {
   if (Platform.OS === 'web') return 'browser';
   const returnUrl = new URL(ExpoLinking.createURL('monnify-return'));
@@ -1290,6 +1387,22 @@ function getLagosDate(offsetDays = 0) {
   return date.toISOString().slice(0, 10);
 }
 
+function getLagosHour() {
+  return Number(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Lagos',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date()).find((item) => item.type === 'hour')?.value || '0');
+}
+
+function isDeliverySlotAvailable(slot: 'morning' | 'afternoon' | 'evening', date: string) {
+  if (date !== getLagosDate()) return true;
+  const hour = getLagosHour();
+  if (slot === 'morning') return hour < 12;
+  if (slot === 'afternoon') return hour < 16;
+  return hour < 20;
+}
+
 function formatCurrency(amount: number) {
   return new Intl.NumberFormat('en-NG', {
     style: 'currency',
@@ -1322,6 +1435,7 @@ function mapMarketplaceProductRow(product: MarketplaceProductRow): Product {
 }
 
 function AppContent() {
+  const { preference, setPreference } = useAppTheme();
   const { width: windowWidth } = useWindowDimensions();
   const productCardWidth = windowWidth < 360 ? '100%' : windowWidth >= 1200 ? '23.5%' : windowWidth >= 760 ? '31.5%' : '48%';
   const isSupabaseConfigured = Boolean(
@@ -1367,6 +1481,8 @@ function AppContent() {
   const [location, setLocation] = useState('');
   const [area, setArea] = useState('');
   const [directions, setDirections] = useState('');
+  const [addressSuggestions, setAddressSuggestions] = useState<Array<{ displayName: string; area: string }>>([]);
+  const [isLoadingAddressSuggestions, setIsLoadingAddressSuggestions] = useState(false);
   const [storeName, setStoreName] = useState('');
   const [storeCategory, setStoreCategory] = useState('');
   const [storeArea, setStoreArea] = useState('');
@@ -1438,6 +1554,7 @@ function AppContent() {
   const [usePaymentSimulator, setUsePaymentSimulator] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
   const [isEditingCheckoutAddress, setIsEditingCheckoutAddress] = useState(false);
+  const [isRequestingCancellation, setIsRequestingCancellation] = useState(false);
   const [orderSuccessOrderId, setOrderSuccessOrderId] = useState('');
   const [orderSuccessMessage, setOrderSuccessMessage] = useState('');
   const [orderSuccessPaid, setOrderSuccessPaid] = useState(false);
@@ -1527,6 +1644,7 @@ function AppContent() {
   const [toast, setToast] = useState('');
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [notificationError, setNotificationError] = useState('');
+  const [notificationRealtimeError, setNotificationRealtimeError] = useState('');
   const [pushSetupNotice, setPushSetupNotice] = useState('');
   const [browserPushEnabled, setBrowserPushEnabled] = useState(false);
   const [isEnablingBrowserPush, setIsEnablingBrowserPush] = useState(false);
@@ -1714,22 +1832,48 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
-    let previousState = AppState.currentState;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const subscription = AppState.addEventListener('change', (nextState) => {
-      if (previousState === 'background' && nextState === 'active') {
-        setShowSplash(true);
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => setShowSplash(false), 1700);
-      }
-      previousState = nextState;
-    });
+    if (!isDeliverySlotAvailable(deliverySlot, deliveryDate)) {
+      const nextSlot = (['afternoon', 'evening'] as const).find((slot) => isDeliverySlotAvailable(slot, deliveryDate));
+      if (nextSlot) setDeliverySlot(nextSlot);
+    }
+  }, [deliveryDate, deliverySlot]);
 
+  useEffect(() => {
+    if (!(screen === 'location' || (screen === 'checkout' && isEditingCheckoutAddress)) || location.trim().length < 3) {
+      setAddressSuggestions([]);
+      setIsLoadingAddressSuggestions(false);
+      return;
+    }
+    let active = true;
+    setIsLoadingAddressSuggestions(true);
+    const timer = setTimeout(async () => {
+      try {
+        const query = `${location.trim()}, Nigeria`;
+        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=ng&q=${encodeURIComponent(query)}`, {
+          headers: { 'Accept-Language': 'en-NG' },
+        });
+        if (!response.ok) throw new Error('Address search failed');
+        const rows = await response.json() as Array<{ display_name?: string; address?: Record<string, string> }>;
+        if (!active) return;
+        setAddressSuggestions(rows
+          .map((row) => {
+            const displayName = typeof row.display_name === 'string' ? row.display_name : '';
+            const address = row.address || {};
+            const areaName = address.suburb || address.neighbourhood || address.city_district || address.town || address.city || address.state_district || '';
+            return displayName ? { displayName, area: areaName } : null;
+          })
+          .filter((suggestion): suggestion is { displayName: string; area: string } => suggestion !== null));
+      } catch {
+        if (active) setAddressSuggestions([]);
+      } finally {
+        if (active) setIsLoadingAddressSuggestions(false);
+      }
+    }, 450);
     return () => {
-      subscription.remove();
-      if (timer) clearTimeout(timer);
+      active = false;
+      clearTimeout(timer);
     };
-  }, []);
+  }, [location, screen, isEditingCheckoutAddress]);
 
   useEffect(() => {
     Promise.all([
@@ -1918,8 +2062,10 @@ function AppContent() {
     }
 
     let active = true;
+    let realtimeUnavailable = false;
     setNotifications([]);
     setNotificationError('');
+    setNotificationRealtimeError('');
     const loadNotifications = async () => {
       const { data, error } = await supabase.from('user_notifications')
         .select('id, user_id, order_id, event_type, event_key, title, body, payload, read_at, created_at')
@@ -1972,8 +2118,21 @@ function AppContent() {
         }
       })
       .subscribe((status) => {
-        if (status === 'CHANNEL_ERROR' && active) {
-          setNotificationError('In-app alerts are temporarily unavailable.');
+        if (!active) return;
+        if (status === 'SUBSCRIBED') {
+          const recovered = realtimeUnavailable;
+          realtimeUnavailable = false;
+          setNotificationRealtimeError('');
+          if (recovered) {
+            loadNotifications().catch((error: unknown) => {
+              if (!active) return;
+              console.error('Unable to refresh notifications after live updates recovered.', error);
+              setNotificationError(getErrorMessage(error, 'Unable to load notifications.'));
+            });
+          }
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          realtimeUnavailable = true;
+          setNotificationRealtimeError('Live in-app updates are temporarily unavailable. Phone alerts may still arrive if enabled on this device.');
         }
       });
 
@@ -5171,7 +5330,7 @@ function AppContent() {
     }
   };
 
-  const signInWithProvider = async (provider: 'google' | 'facebook' | 'apple') => {
+  const signInWithProvider = async (provider: 'google' | 'apple') => {
     setAuthError('');
     if (screen === 'create' && !hasAcceptedTerms) {
       setAuthError('Please read and agree to the Terms and Conditions before creating your account.');
@@ -6095,6 +6254,7 @@ function AppContent() {
       return;
     }
     setDashboardNotice('');
+    setIsRequestingCancellation(true);
     try {
       const { data: requestId, error } = await supabase.rpc('request_order_cancellation', {
         p_order_id: order.dbId,
@@ -6117,6 +6277,8 @@ function AppContent() {
       }
     } catch (error: unknown) {
       setDashboardNotice(getErrorMessage(error, 'Unable to request cancellation.'));
+    } finally {
+      setIsRequestingCancellation(false);
     }
   };
 
@@ -6787,16 +6949,30 @@ function AppContent() {
     setAuthError('');
     setIsSavingPayoutAccount(true);
     try {
+      const { data: verification, error: verificationError } = await supabase.functions.invoke('monnify-rider-payout', {
+        body: {
+          action: 'validate_account',
+          account_number: payoutAccountNumber,
+          bank_code: payoutBankCode,
+          account_name: payoutAccountName,
+        },
+      });
+      if (verificationError) throw verificationError;
+      const verifiedName = verification?.account_name;
+      if (typeof verifiedName !== 'string' || !verifiedName.trim()) {
+        throw new Error('Monnify could not verify this bank account.');
+      }
+      setPayoutAccountName(verifiedName);
       const { error } = await supabase.rpc('save_my_payout_account_with_code', {
         p_bank_name: payoutBankName,
         p_bank_code: payoutBankCode,
-        p_account_name: payoutAccountName,
+        p_account_name: verifiedName,
         p_account_number: payoutAccountNumber,
       });
       if (error) throw error;
       notify('Payout bank details saved');
     } catch (error: unknown) {
-      setAuthError(getErrorMessage(error, 'Unable to save payout bank details.'));
+      setAuthError(await getFunctionErrorMessage(error, 'Unable to save payout bank details.'));
     } finally {
       setIsSavingPayoutAccount(false);
     }
@@ -7174,6 +7350,7 @@ function AppContent() {
           </View>
         </View>
         {notificationError ? <Text style={styles.authError}>{notificationError}</Text> : null}
+        {notificationRealtimeError ? <Text style={styles.notificationSetupHint}>{notificationRealtimeError}</Text> : null}
         {pushSetupNotice ? (
           <View style={styles.notificationSetup}>
             <Text style={styles.notificationSetupHint}>{pushSetupNotice}</Text>
@@ -7191,6 +7368,20 @@ function AppContent() {
                       ? 'Turn off browser alerts'
                       : 'Enable browser alerts'}
                 </Text>
+              </Pressable>
+            ) : null}
+            {Platform.OS !== 'web' && pushSetupNotice.startsWith('Push permission is off.') ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  void Linking.openSettings().catch((error: unknown) => {
+                    console.warn('Unable to open notification settings.', error);
+                    setNotificationError('Open GetBuy in your phone settings and allow notifications.');
+                  });
+                }}
+                style={styles.enableBrowserPushButton}
+              >
+                <Text style={styles.enableBrowserPushButtonText}>Open notification settings</Text>
               </Pressable>
             ) : null}
           </View>
@@ -7342,6 +7533,40 @@ function AppContent() {
               <Text style={styles.profileStatLabel}>{stat.label}</Text>
             </View>
           ))}
+        </View>
+
+        <View style={styles.profileAppearanceCard}>
+          <Text style={styles.profileAppearanceTitle}>Appearance</Text>
+          <Text style={styles.profileAppearanceDescription}>Choose how GetBuy looks on this device.</Text>
+          <View accessibilityRole="radiogroup" style={styles.profileAppearanceOptions}>
+            {([
+              { label: 'System', value: 'system' },
+              { label: 'Light', value: 'light' },
+              { label: 'Dark', value: 'dark' },
+            ] as const).map((option) => (
+              <Pressable
+                accessibilityLabel={`${option.label} theme`}
+                accessibilityRole="button"
+                accessibilityState={{ selected: preference === option.value }}
+                key={option.value}
+                onPress={() => {
+                  void setPreference(option.value).catch((error: unknown) => {
+                    console.error('Unable to save the theme preference.', error);
+                    setAuthError('Unable to save your appearance setting. Please try again.');
+                  });
+                }}
+                style={[
+                  styles.profileAppearanceOption,
+                  preference === option.value && styles.profileAppearanceOptionSelected,
+                ]}
+              >
+                <Text style={[
+                  styles.profileAppearanceOptionText,
+                  preference === option.value && styles.profileAppearanceOptionTextSelected,
+                ]}>{option.label}</Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
 
         <View style={styles.profileSectionHeader}>
@@ -8893,7 +9118,7 @@ function AppContent() {
             />
             <View style={styles.authDivider}><View style={styles.authDividerLine} /><Text style={styles.authDividerText}>or sign up with</Text><View style={styles.authDividerLine} /></View>
             <View style={styles.socialButtons}>
-              {(['google', 'facebook', 'apple'] as const).map((provider) => (
+              {(['google', 'apple'] as const).map((provider) => (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Continue with ${provider}`}
@@ -8902,12 +9127,11 @@ function AppContent() {
                   onPress={() => signInWithProvider(provider)}
                   style={[styles.socialButton, (isSubmittingAuth || !hasAcceptedTerms || !isValidNigerianMobileNumber(signupPhone)) && styles.disabledButton]}
                 >
-                  <Ionicons color="#143A73" name={({ google: 'logo-google', facebook: 'logo-facebook', apple: 'logo-apple' } as const)[provider]} size={18} />
-                  <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : provider === 'google' ? 'Google' : 'Facebook'}</Text>
+                  <Ionicons color="#143A73" name={({ google: 'logo-google', apple: 'logo-apple' } as const)[provider]} size={18} />
+                  <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : 'Google'}</Text>
                 </Pressable>
               ))}
             </View>
-            <Text style={styles.socialAuthHint}>Social sign-in is available when enabled in GetBuy’s authentication settings.</Text>
           </>
         ) : (
           <>
@@ -9294,7 +9518,7 @@ function AppContent() {
           <>
             <View style={styles.authDivider}><View style={styles.authDividerLine} /><Text style={styles.authDividerText}>or continue with</Text><View style={styles.authDividerLine} /></View>
             <View style={styles.socialButtons}>
-              {(['google', 'facebook', 'apple'] as const).map((provider) => (
+              {(['google', 'apple'] as const).map((provider) => (
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Continue with ${provider}`}
@@ -9303,19 +9527,17 @@ function AppContent() {
                   onPress={() => signInWithProvider(provider)}
                   style={[styles.socialButton, isSubmittingAuth && styles.disabledButton]}
                 >
-                  <Ionicons color="#143A73" name={({ google: 'logo-google', facebook: 'logo-facebook', apple: 'logo-apple' } as const)[provider]} size={18} />
-                  <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : provider === 'google' ? 'Google' : 'Facebook'}</Text>
+                  <Ionicons color="#143A73" name={({ google: 'logo-google', apple: 'logo-apple' } as const)[provider]} size={18} />
+                  <Text style={styles.socialButtonLabel}>{provider === 'apple' ? 'Apple' : 'Google'}</Text>
                 </Pressable>
               ))}
             </View>
-            <Text style={styles.socialAuthHint}>Social sign-in is available when the provider is enabled in GetBuy's authentication settings.</Text>
           </>
         ) : null}
         {authError ? <Text style={styles.authError}>{authError}</Text> : null}
         {role !== 'admin' ? (
           <>
             <Pressable onPress={() => role ? beginAccountCreation() : setScreen('roleChoice')} style={styles.registeredLink}><Text style={styles.registeredLinkText}>New here? Create an account</Text></Pressable>
-            <View style={styles.accountInfoCard}><Text style={styles.accountTerms}>Your account determines the dashboard you see.</Text></View>
           </>
         ) : null}
       </FormShell>
@@ -9338,6 +9560,29 @@ function AppContent() {
         </Pressable>
         <Text style={styles.locationHintText}>We’ll use your location to identify your area, not display coordinates. You can edit the address or enter it manually below.</Text>
         <Field label="Address / location details (required)" value={location} onChangeText={setLocation} placeholder="Enter your delivery address" />
+        {isLoadingAddressSuggestions ? <Text style={styles.addressSuggestionHint}>Searching addresses…</Text> : null}
+        {addressSuggestions.length > 0 ? (
+          <View style={styles.addressSuggestionList}>
+            {addressSuggestions.map((suggestion) => (
+              <Pressable
+                accessibilityRole="button"
+                key={suggestion.displayName}
+                onPress={() => {
+                  setLocation(suggestion.displayName);
+                  if (suggestion.area) setArea(suggestion.area);
+                  setAddressSuggestions([]);
+                }}
+                style={styles.addressSuggestionOption}
+              >
+                <Ionicons color="#143A73" name="location-outline" size={18} />
+                <View style={styles.addressSuggestionCopy}>
+                  <Text style={styles.addressSuggestionTitle}>{suggestion.displayName}</Text>
+                  {suggestion.area ? <Text style={styles.addressSuggestionArea}>{suggestion.area}</Text> : null}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         <Field label="Area / neighbourhood (optional)" value={area} onChangeText={setArea} placeholder="Your neighbourhood" />
         <Field label="Helpful directions (optional)" value={directions} onChangeText={setDirections} placeholder="Landmarks or delivery instructions" />
         <View style={styles.infoCard}><Text style={styles.infoCardTitle}>Prefer to collect?</Text><Text style={styles.infoCardText}>Collection is agreed with the seller. Adding your location does not commit you to delivery.</Text></View>
@@ -10605,16 +10850,41 @@ function AppContent() {
                 ) : null}
               </View>
               {isEditingCheckoutAddress || !location.trim() ? (
-                <TextInput
-                  accessibilityLabel="Delivery address"
-                  autoCapitalize="words"
-                  multiline
-                  onChangeText={setLocation}
-                  placeholder="Enter your delivery address"
-                  placeholderTextColor="#8B9DB2"
-                  style={styles.checkoutAddressInput}
-                  value={location}
-                />
+                <>
+                  <TextInput
+                    accessibilityLabel="Delivery address"
+                    autoCapitalize="words"
+                    multiline
+                    onChangeText={setLocation}
+                    placeholder="Enter your delivery address"
+                    placeholderTextColor="#8B9DB2"
+                    style={styles.checkoutAddressInput}
+                    value={location}
+                  />
+                  {isLoadingAddressSuggestions ? <Text style={styles.addressSuggestionHint}>Searching addresses…</Text> : null}
+                  {addressSuggestions.length > 0 ? (
+                    <View style={styles.addressSuggestionList}>
+                      {addressSuggestions.map((suggestion) => (
+                        <Pressable
+                          accessibilityRole="button"
+                          key={suggestion.displayName}
+                          onPress={() => {
+                            setLocation(suggestion.displayName);
+                            if (suggestion.area) setArea(suggestion.area);
+                            setAddressSuggestions([]);
+                          }}
+                          style={styles.addressSuggestionOption}
+                        >
+                          <Ionicons color="#143A73" name="location-outline" size={18} />
+                          <View style={styles.addressSuggestionCopy}>
+                            <Text style={styles.addressSuggestionTitle}>{suggestion.displayName}</Text>
+                            {suggestion.area ? <Text style={styles.addressSuggestionArea}>{suggestion.area}</Text> : null}
+                          </View>
+                        </Pressable>
+                      ))}
+                    </View>
+                  ) : null}
+                </>
               ) : (
                 <Text style={styles.checkoutAddressText}>{location}</Text>
               )}
@@ -10642,17 +10912,21 @@ function AppContent() {
                 ['morning', '8am–12pm'],
                 ['afternoon', '12pm–4pm'],
                 ['evening', '4pm–8pm'],
-              ] as const).map(([value, label]) => (
-                <Pressable
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected: deliverySlot === value }}
-                  key={value}
-                  onPress={() => setDeliverySlot(value)}
-                  style={[styles.issueTypeChoice, deliverySlot === value && styles.issueTypeChoiceSelected]}
-                >
-                  <Text style={[styles.issueTypeChoiceText, deliverySlot === value && styles.issueTypeChoiceTextSelected]}>{label}</Text>
-                </Pressable>
-              ))}
+              ] as const).map(([value, label]) => {
+                const unavailable = !isDeliverySlotAvailable(value, deliveryDate);
+                return (
+                  <Pressable
+                    accessibilityRole="radio"
+                    accessibilityState={{ selected: deliverySlot === value, disabled: unavailable }}
+                    disabled={unavailable}
+                    key={value}
+                    onPress={() => setDeliverySlot(value)}
+                    style={[styles.issueTypeChoice, deliverySlot === value && styles.issueTypeChoiceSelected, unavailable && styles.issueTypeChoiceDisabled]}
+                  >
+                    <Text style={[styles.issueTypeChoiceText, deliverySlot === value && styles.issueTypeChoiceTextSelected, unavailable && styles.issueTypeChoiceTextDisabled]}>{label}{unavailable ? ' · Passed' : ''}</Text>
+                  </Pressable>
+                );
+              })}
             </View>
             <View style={styles.featureCard}>
               <Text style={styles.productName}>Fixed delivery & dispatch</Text>
@@ -11194,9 +11468,19 @@ function AppContent() {
                   onChangeText={(value) => setCancellationReasons((current) => ({ ...current, [selectedOrder.id]: value }))}
                   placeholder="Tell us why you need to cancel"
                 />
-                <SecondaryButton label="Request cancellation" onPress={() => void requestOrderCancellation(selectedOrder)} />
+                <SecondaryButton
+                  label={isRequestingCancellation ? 'Sending request…' : 'Request cancellation'}
+                  disabled={isRequestingCancellation || (cancellationReasons[selectedOrder.id]?.trim().length || 0) < 5}
+                  onPress={() => void requestOrderCancellation(selectedOrder)}
+                />
               </>
             )}
+          </View>
+        ) : null}
+        {role === 'buyer' && ['ready', 'out_for_delivery'].includes(selectedOrder.status) ? (
+          <View style={styles.featureCard}>
+            <Text style={styles.productName}>Cancellation is no longer available automatically</Text>
+            <Text style={styles.productStore}>This order has already been prepared or dispatched. Use GetBuy support from the Help section if you need assistance.</Text>
           </View>
         ) : null}
         {refundRequests.filter((refund) => refund.order_id === selectedOrder.dbId).slice(0, 1).map((refund) => (
@@ -11507,6 +11791,7 @@ function AppContent() {
 }
 
 function Shell({ children, footer, toast, hideNavigation = false }: { children: React.ReactNode; footer?: React.ReactNode; toast?: string; hideNavigation?: boolean }) {
+  const { isDark } = useAppTheme();
   const entrance = useRef(new Animated.Value(0)).current;
   const { width: windowWidth } = useWindowDimensions();
   const navigation = useSyncExternalStore(subscribeToAppNavigation, getAppNavigationSnapshot, getAppNavigationSnapshot);
@@ -11528,7 +11813,7 @@ function Shell({ children, footer, toast, hideNavigation = false }: { children: 
 
   return (
     <SafeAreaView style={[styles.safeArea, isShoppingFlow && styles.shoppingSafeArea]} edges={['top', 'bottom']}>
-      <StatusBar style="dark" />
+      <StatusBar style={isDark ? 'light' : 'dark'} />
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={styles.keyboardAvoidingView}
@@ -11600,10 +11885,56 @@ function Shell({ children, footer, toast, hideNavigation = false }: { children: 
   );
 }
 
+function AppThemeProvider({ children }: { children: React.ReactNode }) {
+  const systemColorScheme = useColorScheme();
+  const [preference, setPreferenceState] = useState<ThemePreference>('system');
+  const preferenceChanged = useRef(false);
+  const isDark = preference === 'system' ? systemColorScheme === 'dark' : preference === 'dark';
+  const themeStyles = useMemo(() => createAppStyles(isDark), [isDark]);
+  styles = themeStyles;
+
+  useEffect(() => {
+    let active = true;
+    AsyncStorage.getItem(THEME_PREFERENCE_STORAGE_KEY).then((storedPreference) => {
+      if (!active || preferenceChanged.current) return;
+      if (storedPreference === 'system' || storedPreference === 'light' || storedPreference === 'dark') {
+        setPreferenceState(storedPreference);
+      }
+    }).catch((error: unknown) => {
+      console.error('Unable to load the saved theme preference.', error);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const setPreference = async (nextPreference: ThemePreference) => {
+    const previousPreference = preference;
+    preferenceChanged.current = true;
+    setPreferenceState(nextPreference);
+    try {
+      await AsyncStorage.setItem(THEME_PREFERENCE_STORAGE_KEY, nextPreference);
+    } catch (error) {
+      setPreferenceState(previousPreference);
+      throw error;
+    }
+  };
+  const theme = useMemo(() => ({
+    styles: themeStyles,
+    isDark,
+    preference,
+    setPreference,
+  }), [themeStyles, isDark, preference]);
+
+  return <AppThemeContext.Provider value={theme}>{children}</AppThemeContext.Provider>;
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
-      <AppContent />
+      <AppThemeProvider>
+        <AppContent />
+      </AppThemeProvider>
     </SafeAreaProvider>
   );
 }
@@ -11908,7 +12239,7 @@ function TimelineStep({ title, detail, complete = false }: { title: string; deta
   return <View style={styles.timelineStep}><View style={[styles.timelineDot, complete && styles.timelineDotComplete]}>{complete ? <Ionicons color="#FFF" name="checkmark" size={15} /> : null}</View><View><Text style={styles.productName}>{title}</Text><Text style={styles.productStore}>{detail}</Text></View></View>;
 }
 
-const styles = StyleSheet.create({
+const lightStyleDefinitions = StyleSheet.create({
   safeArea: { backgroundColor: '#EAF3FF', flex: 1 },
   loadingState: { alignItems: 'center', flex: 1, justifyContent: 'center' },
   loadingText: { color: '#536A86', fontSize: 14, marginTop: 16 },
@@ -12102,6 +12433,12 @@ const styles = StyleSheet.create({
   choicePillText: { color: '#143A73', fontSize: 14, fontWeight: '700' },
   choicePillTextSelected: { color: '#FFF' },
   locationHintText: { color: '#143A73', fontSize: 14, fontWeight: '600' },
+  addressSuggestionHint: { color: '#667C96', fontSize: 12, marginTop: 6 },
+  addressSuggestionList: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 12, borderWidth: 1, marginTop: 6, overflow: 'hidden' },
+  addressSuggestionOption: { alignItems: 'center', borderBottomColor: '#E8EFF7', borderBottomWidth: 1, flexDirection: 'row', gap: 10, minHeight: 58, paddingHorizontal: 12, paddingVertical: 8 },
+  addressSuggestionCopy: { flex: 1 },
+  addressSuggestionTitle: { color: '#1B2B40', fontSize: 12, lineHeight: 17 },
+  addressSuggestionArea: { color: '#667C96', fontSize: 11, marginTop: 2 },
   successMark: { alignItems: 'center', backgroundColor: '#D5F0FF', borderRadius: 40, height: 80, justifyContent: 'center', width: 80 },
   successText: { color: '#143A73', fontSize: 42, fontWeight: '700' },
   orderSuccessScreen: { alignItems: 'center', flexGrow: 1, justifyContent: 'center', minHeight: 620, paddingHorizontal: 8, paddingVertical: 40 },
@@ -12575,8 +12912,10 @@ const styles = StyleSheet.create({
   issueTypeChoices: { flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: 10 },
   issueTypeChoice: { alignItems: 'center', backgroundColor: '#FFF', borderColor: '#C9DBF3', borderRadius: 10, borderWidth: 1, paddingHorizontal: 10, paddingVertical: 8 },
   issueTypeChoiceSelected: { backgroundColor: '#143A73', borderColor: '#143A73' },
+  issueTypeChoiceDisabled: { backgroundColor: '#EEF2F6', borderColor: '#D4DEE8', opacity: 0.72 },
   issueTypeChoiceText: { color: '#536A86', fontSize: 11, fontWeight: '700', textTransform: 'capitalize' },
   issueTypeChoiceTextSelected: { color: '#FFF' },
+  issueTypeChoiceTextDisabled: { color: '#8A99AA' },
   riderMapCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 18, borderWidth: 1, marginTop: 18, overflow: 'hidden', padding: 14 },
   riderMap: { borderRadius: 12, height: 260, marginTop: 12, overflow: 'hidden', width: '100%' },
   riderMapError: { alignItems: 'center', backgroundColor: '#F3F7FC', justifyContent: 'center', padding: 20 },
@@ -12757,6 +13096,14 @@ const styles = StyleSheet.create({
   profileStatCard: { backgroundColor: '#D9EAFD', borderRadius: 16, flex: 1, minHeight: 76, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 10 },
   profileStatValue: { color: '#143A73', fontSize: 20, fontWeight: '800' },
   profileStatLabel: { color: '#536A86', fontSize: 11, marginTop: 5 },
+  profileAppearanceCard: { backgroundColor: '#FFF', borderColor: '#D6E4F2', borderRadius: 18, borderWidth: 1, marginTop: 20, padding: 16 },
+  profileAppearanceTitle: { color: '#1B2B40', fontSize: 16, fontWeight: '800' },
+  profileAppearanceDescription: { color: '#667C96', fontSize: 12, lineHeight: 18, marginTop: 4 },
+  profileAppearanceOptions: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  profileAppearanceOption: { alignItems: 'center', backgroundColor: '#F2F7FF', borderColor: '#C9D8E8', borderRadius: 12, borderWidth: 1, flex: 1, justifyContent: 'center', minHeight: 42, paddingHorizontal: 8 },
+  profileAppearanceOptionSelected: { backgroundColor: '#D9EAFD', borderColor: '#1B4D8F' },
+  profileAppearanceOptionText: { color: '#536A86', fontSize: 13, fontWeight: '700' },
+  profileAppearanceOptionTextSelected: { color: '#143A73', fontWeight: '800' },
   profileSectionHeader: { alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10, marginTop: 26 },
   profileSectionTitle: { color: '#1B2B40', fontSize: 20, fontWeight: '800', marginBottom: 10, marginTop: 24 },
   profileInlineAction: { paddingHorizontal: 10, paddingVertical: 8 },

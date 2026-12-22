@@ -1,0 +1,28 @@
+[Unit]
+Description=GetBuy Monnify rider payout gateway
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=getbuy-payout
+Group=getbuy-payout
+WorkingDirectory=/opt/getbuy-payout-gateway
+EnvironmentFile=/etc/getbuy-payout-gateway.env
+Environment=PORT=8080
+ExecStart=/usr/bin/node /opt/getbuy-payout-gateway/server.mjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
