@@ -1632,6 +1632,7 @@ function AppContent() {
   const [isLoadingPayoutBanks, setIsLoadingPayoutBanks] = useState(false);
   const [payoutAccountName, setPayoutAccountName] = useState('');
   const [payoutAccountNumber, setPayoutAccountNumber] = useState('');
+  const [isVerifyingPayoutAccount, setIsVerifyingPayoutAccount] = useState(false);
   const [isSavingPayoutAccount, setIsSavingPayoutAccount] = useState(false);
   const [payoutHistory, setPayoutHistory] = useState<PayoutHistoryItem[]>([]);
   const [riderHistory, setRiderHistory] = useState<RiderHistoryItem[]>([]);
@@ -3807,6 +3808,40 @@ function AppContent() {
     });
     return () => { active = false; };
   }, [currentUserId, isHydrated, isSupabaseConfigured, role, screen]);
+
+  useEffect(() => {
+    if (!isHydrated || !isSupabaseConfigured || !currentUserId
+      || screen !== 'profile' || !['seller', 'delivery'].includes(role || '')
+      || !payoutBankCode || !/^\d{10}$/.test(payoutAccountNumber)) return;
+    let active = true;
+    const lookupTimer = setTimeout(async () => {
+      setIsVerifyingPayoutAccount(true);
+      setAuthError('');
+      try {
+        const { data, error } = await supabase.functions.invoke('monnify-rider-payout', {
+          body: {
+            action: 'validate_account',
+            account_number: payoutAccountNumber,
+            bank_code: payoutBankCode,
+          },
+        });
+        if (error) throw error;
+        const verifiedName = data?.account_name;
+        if (typeof verifiedName !== 'string' || !verifiedName.trim()) {
+          throw new Error('Monnify could not verify this bank account.');
+        }
+        if (active) setPayoutAccountName(verifiedName);
+      } catch (error: unknown) {
+        if (active) setAuthError(await getFunctionErrorMessage(error, 'Monnify could not verify this bank account. Check the bank and account number.'));
+      } finally {
+        if (active) setIsVerifyingPayoutAccount(false);
+      }
+    }, 500);
+    return () => {
+      active = false;
+      clearTimeout(lookupTimer);
+    };
+  }, [currentUserId, isHydrated, isSupabaseConfigured, payoutAccountNumber, payoutBankCode, role, screen]);
 
   useEffect(() => {
     if (!isHydrated || !isSupabaseConfigured || !currentUserId || role !== 'seller' || screen !== 'sellerDashboard') return;
@@ -7683,7 +7718,7 @@ function AppContent() {
               <Text style={styles.payoutBankPickerText}>{isLoadingPayoutBanks ? 'Loading Monnify banks…' : payoutBankName || 'Choose bank'}</Text>
               <Text style={styles.payoutBankPickerCode}>{payoutBankCode ? `Monnify code ${payoutBankCode}` : 'Select your bank'}</Text>
             </Pressable>
-            <Field label="Account holder name" value={payoutAccountName} onChangeText={setPayoutAccountName} placeholder="Name on the bank account" />
+            <Field label={isVerifyingPayoutAccount ? 'Account holder name · Verifying…' : 'Account holder name'} value={payoutAccountName} onChangeText={setPayoutAccountName} placeholder="Automatically filled by Monnify" />
             <Field label="10-digit account number" value={payoutAccountNumber} onChangeText={setPayoutAccountNumber} placeholder="0123456789" keyboardType="numeric" />
             <Pressable disabled={isSavingPayoutAccount} onPress={savePayoutAccount} style={[styles.profileSaveButton, isSavingPayoutAccount && styles.disabledButton]}>
               <Text style={styles.profileSaveText}>{isSavingPayoutAccount ? 'Saving…' : 'Save payout details'}</Text>

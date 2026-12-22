@@ -125,8 +125,8 @@ Deno.serve(async (request) => {
       const bankCode = typeof payload.bank_code === 'string' ? payload.bank_code : '';
       const accountName = typeof payload.account_name === 'string' ? payload.account_name : '';
       if (!/^\d{10}$/.test(accountNumber) || !/^[A-Za-z0-9]{2,20}$/.test(bankCode)
-        || accountName.trim().length === 0 || accountName.length > 120) {
-        return respond({ error: 'Enter a valid bank, 10-digit account number, and account holder name.' }, 400);
+        || accountName.length > 120) {
+        return respond({ error: 'Enter a valid bank and 10-digit account number.' }, 400);
       }
 
       const validationResponse = await callMonnifyRiderGateway(env, 'validate_account', {
@@ -140,11 +140,13 @@ Deno.serve(async (request) => {
         return respond({ error: 'Monnify could not verify this bank account. Check the bank and 10-digit account number, then try again.' }, 422);
       }
 
-      const normalizeAccountName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
-      if (normalizeAccountName(validatedAccountName) !== normalizeAccountName(accountName)) {
-        return respond({
-          error: `Monnify found "${validatedAccountName}". Enter the exact account holder name before saving.`,
-        }, 422);
+      if (accountName.trim()) {
+        const normalizeAccountName = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (normalizeAccountName(validatedAccountName) !== normalizeAccountName(accountName)) {
+          return respond({
+            error: `Monnify found "${validatedAccountName}". Enter the exact account holder name before saving.`,
+          }, 422);
+        }
       }
 
       return respond({ account_name: validatedAccountName });
@@ -166,7 +168,7 @@ Deno.serve(async (request) => {
     }
 
     const { data: payouts, error: payoutsError } = await admin.from('marketplace_payouts')
-      .select('id')
+      .select('id, monnify_transfer_status')
       .eq('order_id', order.id)
       .eq('payout_type', 'rider')
       .eq('status', 'due');
@@ -176,6 +178,12 @@ Deno.serve(async (request) => {
     const sourceAccountNumber = requiredSetting('MONNIFY_SOURCE_ACCOUNT_NUMBER');
     const transfers = [];
     for (const payoutRow of payouts) {
+      if (payoutRow.monnify_transfer_status === 'failed') {
+        const { error: retryError } = await admin.rpc('admin_retry_monnify_rider_payout', {
+          p_payout_id: payoutRow.id,
+        });
+        if (retryError) throw retryError;
+      }
       const { data: claimedData, error: claimError } = await admin.rpc('admin_claim_monnify_rider_payout', {
         p_payout_id: payoutRow.id,
       });
