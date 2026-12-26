@@ -205,6 +205,8 @@ type Order = {
   deliveryProofUrl?: string;
   buyerConfirmedAt: string | null;
   deliveryAddress: string;
+  deliveryLatitude?: number | null;
+  deliveryLongitude?: number | null;
   deliveryDate: string;
   deliverySlot: string;
   promoCode: string | null;
@@ -381,6 +383,16 @@ type RiderLocation = {
   longitude: number;
   accuracy: number | null;
   updatedAt: string;
+};
+type AddressCoordinates = {
+  latitude: number;
+  longitude: number;
+};
+type AddressSuggestion = {
+  placeId: string;
+  displayName: string;
+  area: string;
+  primaryText: string;
 };
 type DeliveryDashboardRow = {
   id: string;
@@ -1094,10 +1106,19 @@ function CategoryDropdown({
   );
 }
 
-function RiderMap({ location }: { location: RiderLocation }) {
+function RiderMap({
+  location,
+  destination,
+}: {
+  location: RiderLocation;
+  destination: AddressCoordinates | null;
+}) {
   const webViewRef = useRef<WebView<{}>>(null);
   const [mapLoaded, setMapLoaded] = useState(false);
   const [mapError, setMapError] = useState(false);
+  const initialDestination = destination
+    ? `L.marker([${destination.latitude},${destination.longitude}]).addTo(map).bindPopup('Delivery address')`
+    : 'null';
   const initialHtml = useRef(`<!DOCTYPE html>
 <html>
 <head>
@@ -1116,10 +1137,28 @@ function RiderMap({ location }: { location: RiderLocation }) {
     }).addTo(map);
     const riderMarker = L.marker([${location.latitude},${location.longitude}]).addTo(map);
     riderMarker.bindPopup('Delivery rider');
-    window.updateRiderLocation = function(latitude, longitude) {
-      const position = [latitude, longitude];
-      riderMarker.setLatLng(position);
-      map.setView(position, map.getZoom());
+    let destinationMarker = ${initialDestination};
+    if (destinationMarker) {
+      map.fitBounds(L.latLngBounds([riderMarker.getLatLng(), destinationMarker.getLatLng()]), { padding: [28, 28] });
+    }
+    window.updateMapLocations = function(latitude, longitude, destinationLatitude, destinationLongitude) {
+      const riderPosition = [latitude, longitude];
+      riderMarker.setLatLng(riderPosition);
+      if (destinationLatitude !== null && destinationLongitude !== null) {
+        const destinationPosition = [destinationLatitude, destinationLongitude];
+        if (destinationMarker) {
+          destinationMarker.setLatLng(destinationPosition);
+        } else {
+          destinationMarker = L.marker(destinationPosition).addTo(map).bindPopup('Delivery address');
+        }
+        map.fitBounds(L.latLngBounds([riderPosition, destinationPosition]), { padding: [28, 28] });
+      } else {
+        if (destinationMarker) {
+          map.removeLayer(destinationMarker);
+          destinationMarker = null;
+        }
+        map.setView(riderPosition, map.getZoom());
+      }
     };
   </script>
 </body>
@@ -1128,9 +1167,9 @@ function RiderMap({ location }: { location: RiderLocation }) {
   useEffect(() => {
     if (!mapLoaded) return;
     webViewRef.current?.injectJavaScript(
-      `window.updateRiderLocation(${location.latitude},${location.longitude}); true;`,
+      `window.updateMapLocations(${location.latitude},${location.longitude},${destination?.latitude ?? 'null'},${destination?.longitude ?? 'null'}); true;`,
     );
-  }, [location.latitude, location.longitude, mapLoaded]);
+  }, [destination?.latitude, destination?.longitude, location.latitude, location.longitude, mapLoaded]);
 
   if (mapError) {
     return (
@@ -1479,10 +1518,13 @@ function AppContent() {
   const [recoveryError, setRecoveryError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [location, setLocation] = useState('');
+  const [selectedAddressCoordinates, setSelectedAddressCoordinates] = useState<AddressCoordinates | null>(null);
   const [area, setArea] = useState('');
   const [directions, setDirections] = useState('');
-  const [addressSuggestions, setAddressSuggestions] = useState<Array<{ displayName: string; area: string }>>([]);
+  const [addressSuggestions, setAddressSuggestions] = useState<AddressSuggestion[]>([]);
   const [isLoadingAddressSuggestions, setIsLoadingAddressSuggestions] = useState(false);
+  const [isResolvingAddressSuggestion, setIsResolvingAddressSuggestion] = useState(false);
+  const [addressSuggestionError, setAddressSuggestionError] = useState('');
   const [storeName, setStoreName] = useState('');
   const [storeCategory, setStoreCategory] = useState('');
   const [storeArea, setStoreArea] = useState('');
@@ -1840,7 +1882,9 @@ function AppContent() {
   }, [deliveryDate, deliverySlot]);
 
   useEffect(() => {
-    if (!(screen === 'location' || (screen === 'checkout' && isEditingCheckoutAddress)) || location.trim().length < 3) {
+    if (!(screen === 'location' || (screen === 'checkout' && isEditingCheckoutAddress))
+      || selectedAddressCoordinates
+      || location.trim().length < 3) {
       setAddressSuggestions([]);
       setIsLoadingAddressSuggestions(false);
       return;
@@ -1849,23 +1893,20 @@ function AppContent() {
     setIsLoadingAddressSuggestions(true);
     const timer = setTimeout(async () => {
       try {
-        const query = `${location.trim()}, Nigeria`;
-        const response = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&limit=6&countrycodes=ng&q=${encodeURIComponent(query)}`, {
-          headers: { 'Accept-Language': 'en-NG' },
+        setAddressSuggestionError('');
+        const query = [location.trim(), area.trim(), 'Nigeria'].filter(Boolean).join(', ');
+        const { data, error } = await supabase.functions.invoke('google-places', {
+          body: { action: 'autocomplete', query },
         });
-        if (!response.ok) throw new Error('Address search failed');
-        const rows = await response.json() as Array<{ display_name?: string; address?: Record<string, string> }>;
+        if (error) throw error;
         if (!active) return;
-        setAddressSuggestions(rows
-          .map((row) => {
-            const displayName = typeof row.display_name === 'string' ? row.display_name : '';
-            const address = row.address || {};
-            const areaName = address.suburb || address.neighbourhood || address.city_district || address.town || address.city || address.state_district || '';
-            return displayName ? { displayName, area: areaName } : null;
-          })
-          .filter((suggestion): suggestion is { displayName: string; area: string } => suggestion !== null));
-      } catch {
-        if (active) setAddressSuggestions([]);
+        const suggestions = (data?.suggestions || []) as AddressSuggestion[];
+        setAddressSuggestions(suggestions);
+      } catch (error: unknown) {
+        if (active) {
+          setAddressSuggestions([]);
+          setAddressSuggestionError(getErrorMessage(error, 'Address search is temporarily unavailable. Please try again.'));
+        }
       } finally {
         if (active) setIsLoadingAddressSuggestions(false);
       }
@@ -1874,7 +1915,39 @@ function AppContent() {
       active = false;
       clearTimeout(timer);
     };
-  }, [location, screen, isEditingCheckoutAddress]);
+  }, [area, isEditingCheckoutAddress, location, screen, selectedAddressCoordinates]);
+
+  const updateAddressText = (value: string) => {
+    setLocation(value);
+    setSelectedAddressCoordinates(null);
+    setAddressSuggestionError('');
+  };
+
+  const selectAddressSuggestion = async (suggestion: AddressSuggestion) => {
+    setIsResolvingAddressSuggestion(true);
+    setAddressSuggestionError('');
+    try {
+      const { data, error } = await supabase.functions.invoke('google-places', {
+        body: { action: 'details', placeId: suggestion.placeId },
+      });
+      if (error) throw error;
+      if (typeof data?.displayName !== 'string'
+        || typeof data?.latitude !== 'number'
+        || typeof data?.longitude !== 'number'
+        || data.latitude < -90 || data.latitude > 90
+        || data.longitude < -180 || data.longitude > 180) {
+        throw new Error('Google Maps did not return valid coordinates for that address.');
+      }
+      setLocation(data.displayName);
+      setArea(typeof data.area === 'string' && data.area ? data.area : suggestion.area);
+      setSelectedAddressCoordinates({ latitude: data.latitude, longitude: data.longitude });
+      setAddressSuggestions([]);
+    } catch (error: unknown) {
+      setAddressSuggestionError(getErrorMessage(error, 'We could not confirm that address. Choose another suggestion and try again.'));
+    } finally {
+      setIsResolvingAddressSuggestion(false);
+    }
+  };
 
   useEffect(() => {
     Promise.all([
@@ -2013,6 +2086,11 @@ function AppContent() {
       setSignupPhone(profile.phone_number || '');
       setProfilePhotoPath(profile.avatar_path || null);
       setLocation(profile.location || '');
+      setSelectedAddressCoordinates(
+        typeof profile.location_latitude === 'number' && typeof profile.location_longitude === 'number'
+          ? { latitude: profile.location_latitude, longitude: profile.location_longitude }
+          : null,
+      );
       setArea(profile.area || '');
       setDirections(profile.directions || '');
       if (restoredRole === 'delivery') setServiceArea(profile.area || profile.location || '');
@@ -2601,6 +2679,11 @@ function AppContent() {
         setSignupPhone(profile.phone_number || (oauthIntent?.isSignup ? oauthIntent.phoneNumber : '') || '');
         setProfilePhotoPath(profile.avatar_path || null);
         setLocation(profile.location || '');
+        setSelectedAddressCoordinates(
+          typeof profile.location_latitude === 'number' && typeof profile.location_longitude === 'number'
+            ? { latitude: profile.location_latitude, longitude: profile.location_longitude }
+            : null,
+        );
         setArea(profile.area || '');
         setDirections(profile.directions || '');
         if (confirmedRole === 'delivery') setServiceArea(profile.area || profile.location || '');
@@ -3160,6 +3243,8 @@ function AppContent() {
         delivery_proof_path?: string | null;
         buyer_confirmed_at: string | null;
         delivery_address: string;
+        delivery_latitude?: number | null;
+        delivery_longitude?: number | null;
         delivery_date?: string;
         delivery_slot?: string;
         promo_code?: string | null;
@@ -3169,7 +3254,7 @@ function AppContent() {
       const withSimulatorColumn = () => {
         let query = supabase
           .from('orders')
-          .select('id, assigned_delivery_id, status, total, payment_method, payment_status, payment_simulated, delivery_proof_path, buyer_confirmed_at, delivery_address, delivery_date, delivery_slot, promo_code, promo_discount, created_at')
+          .select('id, assigned_delivery_id, status, total, payment_method, payment_status, payment_simulated, delivery_proof_path, buyer_confirmed_at, delivery_address, delivery_latitude, delivery_longitude, delivery_date, delivery_slot, promo_code, promo_discount, created_at')
           .order('created_at', { ascending: false });
         if (role === 'buyer') query = query.eq('buyer_id', userData.id);
         return query;
@@ -3186,6 +3271,7 @@ function AppContent() {
       let orderRows: BuyerOrderRow[] | null = initialOrderQuery.data;
       let orderError = initialOrderQuery.error;
       if (orderError && (orderError.message.includes('payment_simulated') || orderError.message.includes('delivery_proof_path')
+        || orderError.message.includes('delivery_latitude') || orderError.message.includes('delivery_longitude')
         || orderError.message.includes('delivery_date') || orderError.message.includes('delivery_slot')
         || orderError.message.includes('promo_code') || orderError.message.includes('promo_discount')
         || orderError.message.includes('assigned_delivery_id'))
@@ -3292,6 +3378,8 @@ function AppContent() {
         deliveryProofUrl,
         buyerConfirmedAt: order.buyer_confirmed_at,
         deliveryAddress: order.delivery_address,
+        deliveryLatitude: order.delivery_latitude ?? null,
+        deliveryLongitude: order.delivery_longitude ?? null,
         deliveryDate: order.delivery_date || getLagosDate(),
         deliverySlot: order.delivery_slot || 'flexible',
         promoCode: order.promo_code || null,
@@ -3909,9 +3997,9 @@ function AppContent() {
       }
 
       locationSubscription = await Location.watchPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
-        timeInterval: 5000,
-        distanceInterval: 15,
+        accuracy: Location.Accuracy.High,
+        timeInterval: 3000,
+        distanceInterval: 5,
       }, (position) => {
         const currentLocation = {
           latitude: position.coords.latitude,
@@ -5349,6 +5437,11 @@ function AppContent() {
       setSignupPhone(profile.phone_number || '');
       setProfilePhotoPath(profile.avatar_path || null);
       setLocation(profile.location || '');
+      setSelectedAddressCoordinates(
+        typeof profile.location_latitude === 'number' && typeof profile.location_longitude === 'number'
+          ? { latitude: profile.location_latitude, longitude: profile.location_longitude }
+          : null,
+      );
       setArea(profile.area || '');
       setDirections(profile.directions || '');
       if (signedInRole === 'delivery') setServiceArea(profile.area || profile.location || '');
@@ -5491,6 +5584,11 @@ function AppContent() {
       setSignupPhone(profile.phone_number || '');
       setProfilePhotoPath(profile.avatar_path || null);
       setLocation(profile.location || '');
+      setSelectedAddressCoordinates(
+        typeof profile.location_latitude === 'number' && typeof profile.location_longitude === 'number'
+          ? { latitude: profile.location_latitude, longitude: profile.location_longitude }
+          : null,
+      );
       setArea(profile.area || '');
       setDirections(profile.directions || '');
       if (signedInRole === 'delivery') setServiceArea(profile.area || profile.location || '');
@@ -6141,6 +6239,8 @@ function AppContent() {
           body: {
             action: 'checkout',
             delivery_address: location.trim(),
+            delivery_latitude: selectedAddressCoordinates?.latitude ?? null,
+            delivery_longitude: selectedAddressCoordinates?.longitude ?? null,
             cart_items: cartItems,
             delivery_slot: deliverySlot,
             promo_code: promoDiscount > 0 ? promoCode.trim() : null,
@@ -6156,6 +6256,8 @@ function AppContent() {
           body: {
             action: 'checkout',
             delivery_address: location.trim(),
+            delivery_latitude: selectedAddressCoordinates?.latitude ?? null,
+            delivery_longitude: selectedAddressCoordinates?.longitude ?? null,
             cart_items: cartItems,
             return_url: getMonnifyReturnUrl(),
             payment_method: paymentMethod,
@@ -6732,7 +6834,13 @@ function AppContent() {
       const userData = await getCurrentAuthenticatedUser();
       if (!userData) throw new Error('Sign in before saving your location.');
       const { error } = await supabase.from('profiles')
-        .update({ location: location.trim(), area: area.trim(), directions: directions.trim() })
+        .update({
+          location: location.trim(),
+          location_latitude: selectedAddressCoordinates?.latitude ?? null,
+          location_longitude: selectedAddressCoordinates?.longitude ?? null,
+          area: area.trim(),
+          directions: directions.trim(),
+        })
         .eq('id', userData.id);
       if (error) throw error;
       const returnScreen = isEditingProfile ? 'dashboard' : 'complete';
@@ -6755,7 +6863,7 @@ function AppContent() {
       }
 
       const position = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.High,
       });
       const [address] = await Location.reverseGeocodeAsync({
         latitude: position.coords.latitude,
@@ -6779,6 +6887,10 @@ function AppContent() {
 
       if (addressLine || nearbyArea) {
         setLocation(addressLine || nearbyArea);
+        setSelectedAddressCoordinates({
+          latitude: position.coords.latitude,
+          longitude: position.coords.longitude,
+        });
       }
       if (!nearbyArea) {
         setAuthError(addressLine
@@ -9619,36 +9731,39 @@ function AppContent() {
         </View>
         <Text style={styles.accountEyebrow}>BUYER · LOCATION</Text>
         <Text style={styles.accountTitle}>Where’s local for you?</Text>
-        <Text style={styles.accountDescription}>Choose your neighbourhood so the marketplace can show nearby shops and products. Add your full delivery address too.</Text>
+        <Text style={styles.accountDescription}>Choose your neighbourhood so the marketplace can show nearby shops and products. Pick a Google Maps address suggestion to save an exact delivery pin.</Text>
         <Pressable disabled={isGettingCurrentLocation} onPress={useCurrentLocation} style={[styles.currentLocationButton, isGettingCurrentLocation && styles.disabledButton]}>
           <Ionicons color="#143A73" name="navigate-outline" size={21} style={styles.currentLocationIcon} />
           <Text style={styles.currentLocationButtonText}>{isGettingCurrentLocation ? 'Finding your area…' : 'Use my current area'}</Text>
         </Pressable>
         <Text style={styles.locationHintText}>We’ll use your location to identify your area, not display coordinates. You can edit the address or enter it manually below.</Text>
-        <Field label="Address / location details (required)" value={location} onChangeText={setLocation} placeholder="Enter your delivery address" />
+        <Field label="Address / location details (required)" value={location} onChangeText={updateAddressText} placeholder="Enter your delivery address" />
         {isLoadingAddressSuggestions ? <Text style={styles.addressSuggestionHint}>Searching addresses…</Text> : null}
+        {isResolvingAddressSuggestion ? <Text style={styles.addressSuggestionHint}>Confirming selected address…</Text> : null}
+        {addressSuggestionError ? <Text style={styles.authError}>{addressSuggestionError}</Text> : null}
         {addressSuggestions.length > 0 ? (
           <View style={styles.addressSuggestionList}>
             {addressSuggestions.map((suggestion) => (
               <Pressable
                 accessibilityRole="button"
-                key={suggestion.displayName}
-                onPress={() => {
-                  setLocation(suggestion.displayName);
-                  if (suggestion.area) setArea(suggestion.area);
-                  setAddressSuggestions([]);
-                }}
+                disabled={isResolvingAddressSuggestion}
+                key={suggestion.placeId}
+                onPress={() => void selectAddressSuggestion(suggestion)}
                 style={styles.addressSuggestionOption}
               >
                 <Ionicons color="#143A73" name="location-outline" size={18} />
                 <View style={styles.addressSuggestionCopy}>
-                  <Text style={styles.addressSuggestionTitle}>{suggestion.displayName}</Text>
+                  <Text style={styles.addressSuggestionTitle}>{suggestion.primaryText}</Text>
                   {suggestion.area ? <Text style={styles.addressSuggestionArea}>{suggestion.area}</Text> : null}
                 </View>
               </Pressable>
             ))}
           </View>
         ) : null}
+        {selectedAddressCoordinates ? <Text style={styles.addressSuggestionHint}>Exact map location selected.</Text> : null}
+        {!selectedAddressCoordinates && location.trim().length > 0
+          ? <Text style={styles.addressSuggestionHint}>Choose a Google Maps suggestion to pin the exact drop-off point.</Text>
+          : null}
         <Field label="Area / neighbourhood (optional)" value={area} onChangeText={setArea} placeholder="Your neighbourhood" />
         <Field label="Helpful directions (optional)" value={directions} onChangeText={setDirections} placeholder="Landmarks or delivery instructions" />
         <View style={styles.infoCard}><Text style={styles.infoCardTitle}>Prefer to collect?</Text><Text style={styles.infoCardText}>Collection is agreed with the seller. Adding your location does not commit you to delivery.</Text></View>
@@ -10921,40 +11036,44 @@ function AppContent() {
                     accessibilityLabel="Delivery address"
                     autoCapitalize="words"
                     multiline
-                    onChangeText={setLocation}
+                    onChangeText={updateAddressText}
                     placeholder="Enter your delivery address"
                     placeholderTextColor="#8B9DB2"
                     style={styles.checkoutAddressInput}
                     value={location}
                   />
                   {isLoadingAddressSuggestions ? <Text style={styles.addressSuggestionHint}>Searching addresses…</Text> : null}
+                  {isResolvingAddressSuggestion ? <Text style={styles.addressSuggestionHint}>Confirming selected address…</Text> : null}
+                  {addressSuggestionError ? <Text style={styles.authError}>{addressSuggestionError}</Text> : null}
                   {addressSuggestions.length > 0 ? (
                     <View style={styles.addressSuggestionList}>
                       {addressSuggestions.map((suggestion) => (
                         <Pressable
                           accessibilityRole="button"
-                          key={suggestion.displayName}
-                          onPress={() => {
-                            setLocation(suggestion.displayName);
-                            if (suggestion.area) setArea(suggestion.area);
-                            setAddressSuggestions([]);
-                          }}
+                          disabled={isResolvingAddressSuggestion}
+                          key={suggestion.placeId}
+                          onPress={() => void selectAddressSuggestion(suggestion)}
                           style={styles.addressSuggestionOption}
                         >
                           <Ionicons color="#143A73" name="location-outline" size={18} />
                           <View style={styles.addressSuggestionCopy}>
-                            <Text style={styles.addressSuggestionTitle}>{suggestion.displayName}</Text>
+                            <Text style={styles.addressSuggestionTitle}>{suggestion.primaryText}</Text>
                             {suggestion.area ? <Text style={styles.addressSuggestionArea}>{suggestion.area}</Text> : null}
                           </View>
                         </Pressable>
                       ))}
                     </View>
                   ) : null}
+                  {selectedAddressCoordinates ? <Text style={styles.addressSuggestionHint}>Exact map location selected.</Text> : null}
                 </>
               ) : (
                 <Text style={styles.checkoutAddressText}>{location}</Text>
               )}
-              <Text style={styles.checkoutAddressHint}>Enter a street address, landmark, or clear delivery directions.</Text>
+              <Text style={styles.checkoutAddressHint}>
+                {selectedAddressCoordinates
+                  ? 'Exact map location selected. You can still add landmarks or delivery directions.'
+                  : 'Choose a Google Maps suggestion to pin the exact drop-off point. You can still add landmarks or delivery directions.'}
+              </Text>
             </View>
             <View style={styles.checkoutDivider} />
             <Text style={styles.checkoutSectionTitle}>Delivery schedule</Text>
@@ -11726,13 +11845,27 @@ function AppContent() {
             <Text style={styles.deliveryCheckTitle}>Live rider location</Text>
             {riderLocation ? (
               <>
-                <RiderMap location={riderLocation} />
-                <Text style={styles.riderMapUpdated}>Updated {new Date(riderLocation.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+                <RiderMap
+                  destination={typeof selectedOrder.deliveryLatitude === 'number'
+                    && typeof selectedOrder.deliveryLongitude === 'number'
+                    ? {
+                      latitude: selectedOrder.deliveryLatitude,
+                      longitude: selectedOrder.deliveryLongitude,
+                    }
+                    : null}
+                  location={riderLocation}
+                />
+                <Text style={styles.riderMapUpdated}>
+                  Updated {new Date(riderLocation.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  {typeof riderLocation.accuracy === 'number' ? ` · GPS accuracy ±${Math.round(riderLocation.accuracy)} m` : ''}
+                </Text>
               </>
             ) : (
               <Text style={styles.deliveryEmptyText}>Waiting for the rider’s first location update. The map will appear when location sharing is available.</Text>
             )}
-            <Text style={styles.riderMapPrivacy}>Rider location is shared only during an active assigned delivery. Map tiles by OpenStreetMap.</Text>
+            <Text style={styles.riderMapPrivacy}>
+              Rider location is shared only during an active assigned delivery. The destination pin appears when the address was selected from Google Maps. Map tiles by OpenStreetMap.
+            </Text>
           </View>
         ) : null}
         <SecondaryButton label="Contact support" onPress={() => setScreen('support')} />

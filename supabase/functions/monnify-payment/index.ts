@@ -164,6 +164,8 @@ Deno.serve(async (request) => {
         blending_requested?: boolean;
         blending_note?: string;
       }>;
+      delivery_latitude?: number | null;
+      delivery_longitude?: number | null;
       payment_method?: string;
       delivery_slot?: string;
       promo_code?: string | null;
@@ -179,6 +181,18 @@ Deno.serve(async (request) => {
           .map((product_id) => ({ product_id, variant_id: null, quantity: 1 }));
       if (!payload.delivery_address?.trim() || cartItems.length === 0) {
         return respond({ error: 'A delivery address and at least one product are required.' }, 400);
+      }
+      const hasDeliveryCoordinates = payload.delivery_latitude != null || payload.delivery_longitude != null;
+      if (hasDeliveryCoordinates
+        && (typeof payload.delivery_latitude !== 'number'
+          || !Number.isFinite(payload.delivery_latitude)
+          || payload.delivery_latitude < -90
+          || payload.delivery_latitude > 90
+          || typeof payload.delivery_longitude !== 'number'
+          || !Number.isFinite(payload.delivery_longitude)
+          || payload.delivery_longitude < -180
+          || payload.delivery_longitude > 180)) {
+        return respond({ error: 'Choose a valid address suggestion before placing your order.' }, 400);
       }
       if (cartItems.some((item) => !item || typeof item.product_id !== 'string'
         || (item.variant_id !== undefined && item.variant_id !== null && typeof item.variant_id !== 'string')
@@ -212,6 +226,17 @@ Deno.serve(async (request) => {
       });
       if (orderError) throw orderError;
       if (typeof orderId !== 'string' || !orderId) throw new Error('GetBuy could not create the order.');
+      if (hasDeliveryCoordinates) {
+        const { error: coordinatesError } = await admin.from('orders').update({
+          delivery_latitude: payload.delivery_latitude,
+          delivery_longitude: payload.delivery_longitude,
+        }).eq('id', orderId).eq('buyer_id', userData.user.id);
+        if (coordinatesError) {
+          const { error: cancelError } = await admin.rpc('admin_cancel_unpaid_monnify_order', { p_order_id: orderId });
+          if (cancelError) console.error('Unable to release stock after delivery location save failed.', cancelError);
+          throw coordinatesError;
+        }
+      }
       return respond({ order_id: orderId });
     }
 
