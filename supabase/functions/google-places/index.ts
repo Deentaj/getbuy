@@ -62,7 +62,52 @@ Deno.serve(async (request) => {
       action?: string;
       query?: string;
       placeId?: string;
+      latitude?: number;
+      longitude?: number;
     };
+
+    if (payload.action === 'reverseGeocode') {
+      const { latitude, longitude } = payload;
+      if (typeof latitude !== 'number' || !Number.isFinite(latitude) || latitude < -90 || latitude > 90
+        || typeof longitude !== 'number' || !Number.isFinite(longitude) || longitude < -180 || longitude > 180) {
+        return respond({ error: 'Choose a valid current location.' }, 400);
+      }
+
+      const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+      url.searchParams.set('latlng', `${latitude},${longitude}`);
+      url.searchParams.set('key', apiKey);
+      url.searchParams.set('language', 'en');
+      url.searchParams.set('region', 'ng');
+      const googleResponse = await fetch(url);
+      if (!googleResponse.ok) {
+        console.error('Google reverse geocoding failed.', googleResponse.status, await googleResponse.text());
+        return respond({ error: 'We could not identify an area from your current location.' }, 502);
+      }
+
+      const result = await googleResponse.json() as {
+        status?: string;
+        error_message?: string;
+        results?: Array<{
+          formatted_address?: string;
+          address_components?: Array<{ long_name?: string; types?: string[] }>;
+        }>;
+      };
+      if (result.status === 'ZERO_RESULTS') return respond({ displayName: '', area: '' });
+      if (result.status !== 'OK') {
+        console.error('Google reverse geocoding was not successful.', result.status, result.error_message);
+        return respond({ error: 'We could not identify an area from your current location.' }, 502);
+      }
+
+      const places = result.results || [];
+      const place = places.find((item) => item.formatted_address) || places[0];
+      return respond({
+        displayName: place?.formatted_address || '',
+        area: getArea(places.flatMap((item) => item.address_components || []).map((component) => ({
+          longText: component.long_name,
+          types: component.types,
+        }))),
+      });
+    }
 
     if (payload.action === 'autocomplete') {
       const query = payload.query?.trim().replace(/\s+/g, ' ');

@@ -6865,16 +6865,40 @@ function AppContent() {
       const position = await Location.getCurrentPositionAsync({
         accuracy: Location.Accuracy.High,
       });
-      const [address] = await Location.reverseGeocodeAsync({
-        latitude: position.coords.latitude,
-        longitude: position.coords.longitude,
-      });
-      const addressLine = address
-        ? [address.name, [address.streetNumber, address.street].filter(Boolean).join(' '), address.city, address.region, address.postalCode]
-          .filter((part, index, parts) => Boolean(part) && parts.indexOf(part) === index)
-          .join(', ')
-        : '';
-      const nearbyArea = address?.district || address?.subregion || address?.city || address?.region || '';
+      let addressLine = '';
+      let nearbyArea = '';
+      try {
+        const { data, error } = await supabase.functions.invoke('google-places', {
+          body: {
+            action: 'reverseGeocode',
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          },
+        });
+        if (error) throw error;
+        if (typeof data?.displayName === 'string') addressLine = data.displayName;
+        if (typeof data?.area === 'string') nearbyArea = data.area;
+      } catch (error: unknown) {
+        console.warn('Google reverse geocoding failed; trying device reverse geocoding.', error);
+      }
+
+      if (!addressLine || !nearbyArea) {
+        try {
+          const [address] = await Location.reverseGeocodeAsync({
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+          });
+          const deviceAddressLine = address
+            ? [address.name, [address.streetNumber, address.street].filter(Boolean).join(' '), address.city, address.region, address.postalCode]
+              .filter((part, index, parts) => Boolean(part) && parts.indexOf(part) === index)
+              .join(', ')
+            : '';
+          addressLine ||= deviceAddressLine;
+          nearbyArea ||= address?.district || address?.subregion || address?.city || address?.region || '';
+        } catch (error: unknown) {
+          console.warn('Device reverse geocoding failed.', error);
+        }
+      }
 
       if (role === 'delivery') {
         if (nearbyArea) {
@@ -6885,13 +6909,11 @@ function AppContent() {
         if (nearbyArea) setArea(nearbyArea);
       }
 
-      if (addressLine || nearbyArea) {
-        setLocation(addressLine || nearbyArea);
-        setSelectedAddressCoordinates({
-          latitude: position.coords.latitude,
-          longitude: position.coords.longitude,
-        });
-      }
+      if (addressLine || nearbyArea) setLocation(addressLine || nearbyArea);
+      setSelectedAddressCoordinates({
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      });
       if (!nearbyArea) {
         setAuthError(addressLine
           ? 'We found your address but could not identify the area. Enter your neighbourhood or delivery zone manually.'
